@@ -1,5 +1,17 @@
 # Active Context
 
+## EMHASS discharge self-consumption split & zero export haircut — DEPLOYED & VERIFIED (2026-11-21)
+
+- Split positive discharge handling in `home-assistant/ha_sigen_ems.yaml` (`script.sigen_apply_emhass_plan`) using `sensor.p_grid_forecast`:
+  - **Active grid export** (`p > threshold` and `p_grid < -threshold` with SOC headroom): keeps `Command Discharging` at `discharge_limit`.
+  - **Self-consumption discharge** (`p > threshold` and `p_grid >= -threshold` or `p_grid is none`): calls `script.sigen_restore_native_control` (`reason: self_consumption`), so the Sigenergy inverter tracks real-time household load up to `9.0 kW` instead of pinning to a fixed forecast wattage.
+- Updated `scripts/tests/test_sigen_ems_package.py` (48/48 passing) and amended `docs/superpowers/specs/2026-07-22-emhass-idle-self-consumption-design.md`.
+- Updated gitignored `config/site.env`: `EXPORT_PRICE_HAIRCUT_EUR_PER_KWH=0.00` (matches 2026 Zonneplan dynamic contract terms under saldering; **reminder:** switch `prod_price` to ex-tax / `~0.11–0.13` on Jan 1, 2027 when saldering ends).
+- Deployed energy host (`./scripts/deploy-energy-stack.sh`) and Home Assistant (`./scripts/deploy-home-assistant.sh`, config check passed, backup `${HA_CONFIG_DIR}/backups/energy-stack-20261121-164011/`).
+- Live verification:
+  - Manual MPC succeeded (`63` Zonneplan slots, `32/32` load history bins, `load_cost == prod_price` confirmed).
+  - Live HA: `emhass_mpc_fresh=on`, `emhass_control_allowed=on`, `sigen_0_plant_remote_ems_control_mode=Maximum Self-consumption (Default)`, limits `8.8/9.0 kW`, SOC `15.3%`.
+
 ## Image upgrade: Home Assistant 2026.11.0 (2026-11-08)
 
 - Upgraded Home Assistant Container image pin from `2026.10.4` to `2026.11.0` in `home-assistant/docker-compose.yml`.

@@ -237,13 +237,19 @@ class SigenRestoreReasonContractTests(unittest.TestCase):
                             msg=f"restore call {index} missing reason in {automation_id}",
                         )
 
-    def test_idle_apply_plan_restore_passes_idle_reason(self) -> None:
+    def test_apply_plan_restores_pass_intentional_reasons(self) -> None:
         apply = self.package.split("  sigen_apply_emhass_plan:\n", 1)[1].split(
             "\nautomation:\n", 1
         )[0]
-        calls = restore_service_calls(apply)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(restore_call_reason(calls[0]), "idle")
+        reasons = re.findall(
+            r"- service: script\.sigen_restore_native_control\n"
+            r"\s+data:\n"
+            r"\s+reason:\s*(\w+)",
+            apply,
+        )
+        self.assertEqual(reasons, ["self_consumption", "idle", "idle"])
+        for reason in reasons:
+            self.assertNotIn(reason, D2_CONTROL_FAILURE_REASONS)
 
     def test_timeout_text_uses_live_master_mode_and_limit_state(self) -> None:
         self.assertNotIn("Master is off, but", self.restore)
@@ -711,16 +717,51 @@ class SigenIdleSelfConsumptionTests(unittest.TestCase):
         self.assertIn("service: script.sigen_restore_native_control", branch)
         self.assertNotIn("service: script.sigen_apply_idle_limits", branch)
 
+    def test_discharge_splits_grid_export_vs_self_consumption(self) -> None:
+        self.assertIn(
+            'p_grid: "{{ states(\'sensor.p_grid_forecast\') | float(none) }}"',
+            self.apply,
+        )
+        export_guard = (
+            'value_template: "{{ p > threshold and p_grid is not none '
+            'and p_grid < (0 - threshold) and discharge_limit >= threshold '
+            'and soc > min_soc_frac * 100 }}"'
+        )
+        self_consumption_guard = (
+            'value_template: "{{ p > threshold and (p_grid is none '
+            'or p_grid >= (0 - threshold)) }}"'
+        )
+        self.assertIn(export_guard, self.apply)
+        self.assertIn(self_consumption_guard, self.apply)
+
+        export_branch = self.apply.split(export_guard, 1)[1].split(
+            self_consumption_guard, 1
+        )[0]
+        self.assertIn("mode: discharge", export_branch)
+        self.assertIn("service: script.sigen_apply_discharge_limits", export_branch)
+
+        self_consumption_branch = self.apply.split(self_consumption_guard, 1)[1].split(
+            'value_template: "{{ p >= (0 - threshold) and p <= threshold }}"', 1
+        )[0]
+        self.assertIn(
+            "service: script.sigen_restore_native_control", self_consumption_branch
+        )
+        self.assertIn("reason: self_consumption", self_consumption_branch)
+        self.assertNotIn(
+            "service: script.sigen_apply_discharge_limits", self_consumption_branch
+        )
+
     def test_rejected_positive_discharge_restores_native(self) -> None:
-        discharge_guard = (
-            'value_template: "{{ p > threshold and discharge_limit >= threshold '
+        export_guard = (
+            'value_template: "{{ p > threshold and p_grid is not none '
+            'and p_grid < (0 - threshold) and discharge_limit >= threshold '
             'and soc > min_soc_frac * 100 }}"'
         )
         native_guard = (
             'value_template: "{{ p >= (0 - threshold) '
             'and p <= threshold }}"'
         )
-        self.assertIn(discharge_guard, self.apply)
+        self.assertIn(export_guard, self.apply)
         self.assertIn(native_guard, self.apply)
         native_branch = self.apply.split(native_guard, 1)[1].split(
             "        default:\n", 1

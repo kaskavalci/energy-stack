@@ -724,13 +724,17 @@ script:
     alias: Sigen apply EMHASS p_batt_forecast to limits
     description: >-
       Negative p_batt_forecast = charge; positive = discharge (EMHASS sign).
-      Discharge branch includes SOC headroom clamp to prevent overshoot below floor.
+      Positive discharge with planned grid export (p_grid_forecast < -threshold)
+      uses Command Discharging with SOC headroom clamp. Positive discharge for
+      self-consumption (no grid export or p_grid_forecast unavailable) restores
+      native Maximum Self-consumption so the inverter tracks real-time house load.
       Requires binary_sensor.emhass_control_allowed.
     mode: single
     sequence:
       - variables:
           threshold: "{{ states('input_number.emhass_power_threshold_w') | float(500) }}"
           p: "{{ states('sensor.p_batt_forecast') | float(0) }}"
+          p_grid: "{{ states('sensor.p_grid_forecast') | float(none) }}"
           charge_w: "{{ states('sensor.emhass_batt_charge_power_w') | float(0) }}"
           discharge_w: "{{ states('sensor.emhass_batt_discharge_power_w') | float(0) }}"
           max_chg: "{{ states('input_number.emhass_max_charge_cap_w') | float(9000) }}"
@@ -759,8 +763,8 @@ script:
                   watts: "{{ charge_limit }}"
           - conditions:
               - condition: template
-                # Headroom clamp may reduce discharge_limit below threshold → idle
-                value_template: "{{ p > threshold and discharge_limit >= threshold and soc > min_soc_frac * 100 }}"
+                # Active grid-export arbitrage: Command Discharging capped by plan, cap, and SOC headroom
+                value_template: "{{ p > threshold and p_grid is not none and p_grid < (0 - threshold) and discharge_limit >= threshold and soc > min_soc_frac * 100 }}"
             sequence:
               - service: script.sigen_set_ems_mode
                 data:
@@ -768,6 +772,14 @@ script:
               - service: script.sigen_apply_discharge_limits
                 data:
                   watts: "{{ discharge_limit }}"
+          - conditions:
+              - condition: template
+                # Self-consumption discharge (no planned grid export): native mode tracks real-time house load
+                value_template: "{{ p > threshold and (p_grid is none or p_grid >= (0 - threshold)) }}"
+            sequence:
+              - service: script.sigen_restore_native_control
+                data:
+                  reason: self_consumption
           - conditions:
               - condition: template
                 value_template: "{{ p >= (0 - threshold) and p <= threshold }}"

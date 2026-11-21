@@ -1,7 +1,7 @@
 # EMHASS idle self-consumption design
 
 **Date:** 2026-07-22
-**Amended:** 2026-07-24, 2026-09-05
+**Amended:** 2026-07-24, 2026-09-05, 2026-11-21
 
 ## Goal
 
@@ -18,7 +18,8 @@ native self-consumption.
 | Condition | Sigenergy behavior |
 |---|---|
 | Healthy plan, charge command outside deadband | Existing command-charge path |
-| Healthy plan, discharge command outside deadband | Existing command-discharge path |
+| Healthy plan, discharge with planned grid export (`p_grid_forecast < -threshold`) | Existing command-discharge path with SOC headroom clamp |
+| Healthy plan, discharge for self-consumption (`p_grid_forecast >= -threshold` or unavailable) | Native maximum self-consumption (`reason: self_consumption`) with restored, confirmed device-valid limits |
 | Healthy plan, idle/deadband | Native maximum self-consumption with restored, confirmed device-valid limits |
 | SOC at or below the safety floor during command-discharge | Native maximum self-consumption with restored, confirmed device-valid limits |
 | SOC at or below the safety floor during idle/deadband | Native maximum self-consumption with restored, confirmed device-valid limits |
@@ -30,10 +31,7 @@ safety stop for explicit command-discharge only.
 
 ## Implementation
 
-`script.sigen_apply_emhass_plan` will keep the existing charge and discharge
-branches and add an explicit idle/deadband branch. Only a battery command inside
-the configured deadband (`-threshold <= p_batt_forecast <= threshold`) will call
-the existing `script.sigen_restore_native_control`. That transaction already:
+`script.sigen_apply_emhass_plan` will keep the existing charge branch, split positive discharge using `sensor.p_grid_forecast`, and keep the explicit idle/deadband branch. Only a discharge command with planned grid export (`p_grid_forecast < -threshold`) enters `Command Discharging` (with SOC headroom clamping). A positive discharge without planned grid export (`p_grid_forecast >= -threshold` or unavailable) calls `script.sigen_restore_native_control` (`reason: self_consumption`) so the inverter dynamically covers real-time household load spikes without fixed-wattage grid import. A battery command inside the configured deadband (`-threshold <= p_batt_forecast <= threshold`) continues to call `script.sigen_restore_native_control` (`reason: idle`). That transaction already:
 
 1. selects `Maximum Self-consumption (Default)`;
 2. waits for mode confirmation;
