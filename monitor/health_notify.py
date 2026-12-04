@@ -51,7 +51,7 @@ HARD_ALERT_IDS = frozenset({"A4", "A6", "B1"})
 CONTAINERS = ("emhass", "emhass-cron")
 EMHASS_CONTAINER = os.environ.get("EMHASS_CONTAINER", "emhass")
 PRICE_STALE_H = 26
-RUN_STALE_MPC_MIN = 40
+RUN_STALE_MPC_MIN = 25
 RUN_STALE_PRICES_H = 26  # price CSV refresh (per-MPC via HA)
 MPC_WEATHER_KEYWORDS = (
     "weather",
@@ -1036,7 +1036,7 @@ def check_emhass_zero_filled_pv_logs(share: Path) -> str | None:
             "logs",
             EMHASS_CONTAINER,
             "--since",
-            "45m",
+            "30m",
         ],
         capture_output=True,
         text=True,
@@ -1146,7 +1146,7 @@ def check_last_run(share: Path) -> list[tuple[str, str]]:
             problems.append(
                 (
                     "B3",
-                    f"Last MPC success {age_min:.0f} min ago (expected every 30 min)",
+                    f"Last MPC success {age_min:.0f} min ago (expected every 15 min)",
                 )
             )
         # Price freshness: `prices` key from MPC / --write-only. Do not stale-check

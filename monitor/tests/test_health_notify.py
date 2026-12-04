@@ -1040,5 +1040,72 @@ class PlannedProfitDeadlineTests(unittest.TestCase):
         notify.assert_called_once()
 
 
+class QuarterHourlyMonitorThresholdTests(unittest.TestCase):
+    TZ = ZoneInfo("Europe/Amsterdam")
+
+    def test_stale_mpc_threshold_and_zero_fill_window(self):
+        self.assertEqual(health_notify.RUN_STALE_MPC_MIN, 25)
+
+    def test_check_last_run_b3_flags_after_25_min_with_15_min_message(self):
+        from datetime import timedelta
+
+        now = datetime(2026, 12, 3, 21, 30, tzinfo=self.TZ)
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            # 24 min ago -> OK
+            (share / "last_enever_run.json").write_text(
+                json.dumps(
+                    {
+                        "mpc": {
+                            "ok": True,
+                            "at": (now - timedelta(minutes=24)).isoformat(),
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(health_notify, "datetime") as mock_dt:
+                mock_dt.now.return_value = now
+                mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+                self.assertEqual(health_notify.check_last_run(share), [])
+
+            # 26 min ago -> B3 alert with 15-min message
+            (share / "last_enever_run.json").write_text(
+                json.dumps(
+                    {
+                        "mpc": {
+                            "ok": True,
+                            "at": (now - timedelta(minutes=26)).isoformat(),
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(health_notify, "datetime") as mock_dt:
+                mock_dt.now.return_value = now
+                mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+                problems = health_notify.check_last_run(share)
+            self.assertEqual(len(problems), 1)
+            self.assertEqual(problems[0][0], "B3")
+            self.assertIn("(expected every 15 min)", problems[0][1])
+
+    def test_zero_fill_logs_check_uses_30m_since_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            with (
+                patch.object(health_notify, "_docker_available", return_value=True),
+                patch.object(health_notify, "_runs_ok_within", return_value=False),
+                patch.object(health_notify.subprocess, "run") as mock_run,
+            ):
+                mock_run.return_value.returncode = 0
+                mock_run.return_value.stdout = ""
+                mock_run.return_value.stderr = ""
+                self.assertIsNone(
+                    health_notify.check_emhass_zero_filled_pv_logs(share)
+                )
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[-2:], ["--since", "30m"])
+
+
 if __name__ == "__main__":
     unittest.main()

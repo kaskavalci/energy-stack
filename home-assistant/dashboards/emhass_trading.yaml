@@ -150,15 +150,20 @@ views:
 
       - type: custom:config-template-card
         entities:
-          - sensor.zonneplan_current_electricity_tariff
+          - __ZONNEPLAN_PRICE_SENSOR__
         variables:
           price_span: |
             (() => {
-              const rows = states['sensor.zonneplan_current_electricity_tariff'].attributes.forecast || [];
+              const rows = states['__ZONNEPLAN_PRICE_SENSOR__']?.attributes?.forecast || [];
               if (!rows.length) return '30min';
-              const last = new Date(rows[rows.length - 1].datetime).getTime();
-              // Hourly slots: last datetime is the hour start; include that full hour.
-              const end = last + 60 * 60 * 1000;
+              const lastRow = rows[rows.length - 1];
+              // Quarter-hourly slots provide end_date (or start_date + 15 min); legacy hourly uses datetime + 60 min.
+              const end = lastRow.end_date
+                ? Date.parse(lastRow.end_date)
+                : lastRow.start_date
+                  ? Date.parse(lastRow.start_date) + 15 * 60 * 1000
+                  : Date.parse(lastRow.datetime) + 60 * 60 * 1000;
+              if (!Number.isFinite(end)) return '30min';
               const mins = Math.max(30, Math.ceil((end - Date.now()) / 60000));
               return `${mins}min`;
             })()
@@ -182,7 +187,7 @@ views:
                 title:
                   text: €/kWh
           series:
-            - entity: sensor.zonneplan_current_electricity_tariff
+            - entity: __ZONNEPLAN_PRICE_SENSOR__
               name: Import
               type: area
               curve: stepline
@@ -198,10 +203,12 @@ views:
               data_generator: |
                 const now = Date.now();
                 return (entity.attributes.forecast || [])
-                  .map((row) => [
-                    new Date(row.datetime).getTime(),
-                    Number(row.electricity_price) / 1e7,
-                  ])
+                  .map((row) => {
+                    const ts = Date.parse(row.start_date ?? row.datetime);
+                    const raw = row.price_tax_included?.amount ?? row.electricity_price;
+                    const value = raw === null || raw === undefined ? NaN : Number(raw) / 1e7;
+                    return [ts, value];
+                  })
                   .filter(([ts, value]) => Number.isFinite(ts) && Number.isFinite(value) && ts >= now - 65 * 60 * 1000);
 
       - type: markdown
@@ -219,7 +226,7 @@ views:
           {%- set soc_f = state_attr('sensor.soc_batt_forecast', 'battery_scheduled_soc') or [] -%}
           {%- set price_f = state_attr('sensor.unit_load_cost', 'unit_load_cost_forecasts') or [] -%}
           {%- if batt | length == 0 -%}
-          <p><em>No plan rows yet — MPC runs at :00 and :30 on the energy host.</em></p>
+          <p><em>No plan rows yet — MPC runs every 15 min (:00, :15, :30, :45) on the energy host.</em></p>
           {%- else -%}
           <table width="100%">
           <thead>

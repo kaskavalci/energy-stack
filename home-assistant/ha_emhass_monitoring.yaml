@@ -221,7 +221,7 @@ automation:
           incident_id: A5
           phase: detected
           message: >-
-            Last successful MPC is older than 40 minutes; five-minute publish-data
+            Last successful MPC is older than 25 minutes; five-minute publish-data
             does not refresh it.
           action: Check emhass-cron on the energy host.
 

@@ -617,7 +617,15 @@ class EmhassMpcFreshnessContractTests(unittest.TestCase):
         )
         self.assertNotIn("as_timestamp(completed", fresh)
         self.assertIn("age_s >= -5 * 60", fresh)
-        self.assertIn("age_s < 40 * 60", fresh)
+        self.assertIn("age_s < 25 * 60", fresh)
+        self.assertIn("age_s >= 25 * 60", fresh)
+        self.assertIn("older than 25 minutes", self.dashboard)
+        self.assertIn("older than 25 minutes", self.monitoring)
+        self.assertNotIn("40 * 60", self.dashboard)
+        self.assertNotIn("older than 40 minutes", self.dashboard)
+        self.assertNotIn("older than 40 minutes", self.monitoring)
+        self.assertIn("× 15 min", self.dashboard)
+        self.assertIn("**:00**, **:15**, **:30**, and **:45**", self.dashboard)
         self.assertIn("sensor.p_batt_forecast", fresh)
         self.assertIn("sensor.optim_status", fresh)
         self.assertIn("reason:", fresh)
@@ -706,6 +714,15 @@ class SigenIdleSelfConsumptionTests(unittest.TestCase):
             "service: script.sigen_restore_native_control"
         )
         self.assertLess(preempt_position, restore_position)
+
+    def test_apply_plan_uses_quarter_hour_step_for_soc_headroom(self) -> None:
+        self.assertIn("step_h: 0.25", self.apply)
+        self.assertNotIn("step_h: 0.5", self.apply)
+
+    def test_floor_cutout_documents_quarter_hour_apply_cycle(self) -> None:
+        floor = self.floor_cutout()
+        self.assertIn(":00/:15/:30/:45", floor)
+        self.assertNotIn(":00/:30", floor)
 
     def test_true_deadband_uses_confirmed_native_restoration(self) -> None:
         marker = (
@@ -809,7 +826,7 @@ class EmhassRecoveryStateMachineTests(unittest.TestCase):
         )
         self.assertIn(
             """{{ trigger.id != 'retry'
-             or now().minute not in [0, 30] }}""",
+             or now().minute not in [0, 15, 30, 45] }}""",
             normal_apply,
         )
         self.assertIn(

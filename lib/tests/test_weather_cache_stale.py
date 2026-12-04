@@ -100,6 +100,41 @@ class WeatherCacheThresholdTests(unittest.TestCase):
         self.assertIsNotNone(err)
         self.assertIn("refresh", err.lower())
 
+    def test_15_min_step_uses_120_min_soft_refresh_and_validates(self):
+        (self.share / "config.json").write_text(
+            json.dumps(
+                {
+                    "open_meteo_cache_max_age": 150,
+                    "optimization_time_step": 15,
+                    "prediction_horizon": 48,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertIsNone(wcs.validate_cache_max_age_config(self.share))
+        self.assertEqual(wcs.read_open_meteo_refresh_age_min(self.share), 120)
+        tz = ZoneInfo("Europe/Amsterdam")
+        slot = wcs.current_mpc_slot_start(15, tz)
+        self.assertEqual(slot.minute % 15, 0)
+        start = slot
+        end = datetime.now(tz) + timedelta(hours=48)
+        with (
+            patch.object(wcs, "docker_available", return_value=True),
+            patch.object(wcs, "inspect_weather_cache_bounds", return_value=(start, end)),
+            patch.object(wcs, "open_meteo_json_age_min", return_value=119.0),
+        ):
+            self.assertIsNone(
+                wcs.weather_cache_refresh_reason(self.share, 48, force=False)
+            )
+        with (
+            patch.object(wcs, "docker_available", return_value=True),
+            patch.object(wcs, "inspect_weather_cache_bounds", return_value=(start, end)),
+            patch.object(wcs, "open_meteo_json_age_min", return_value=120.0),
+        ):
+            msg = wcs.weather_cache_refresh_reason(self.share, 48, force=False)
+            self.assertIsNotNone(msg)
+            self.assertIn("refresh at 120", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

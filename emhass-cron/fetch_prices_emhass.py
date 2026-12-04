@@ -76,8 +76,10 @@ DEFAULT_EMAHASS_SHARE = Path(os.environ.get("EMAHASS_SHARE", "/share"))
 LOAD_COST_CSV = "data_load_cost_forecast.csv"
 PROD_PRICE_CSV = "data_prod_price_forecast.csv"
 DEFAULT_EXPORT_PRICE_HAIRCUT = _env_float("EXPORT_PRICE_HAIRCUT_EUR_PER_KWH", 0.04)
-DEFAULT_PREDICTION_HORIZON = 32
-MIN_PRICE_SLOTS = 12  # 6 h @ 30 min — below this, abort MPC
+DEFAULT_PREDICTION_HORIZON = 48
+MIN_PRICE_HOURS = 6
+MIN_PRICE_SLOTS = 12  # 6 h @ 30 min — use min_price_slots(step_min)
+SUPPORTED_OPTIMIZATION_STEPS_MIN = (15, 30)
 # Keep in sync with check_weather_failure_in_last_mpc in health_notify.py (B4)
 WEATHER_FAILURE_KEYWORDS = (
     "weather",
@@ -92,7 +94,18 @@ MPC_STATUS_MAX_ATTEMPTS = 3
 MPC_STATUS_RETRY_DELAY_S = 2.0
 
 
-MAX_DEGRADED_LOAD_GAP_BINS = 6
+MAX_DEGRADED_LOAD_GAP_HOURS = 3
+MAX_DEGRADED_LOAD_GAP_BINS = 6  # 3 h @ 30 min — use max_degraded_load_gap_bins(step_min)
+
+
+def min_price_slots(step_min: int) -> int:
+    """Minimum forecast slots (6 h) scaled to optimization_time_step."""
+    return (MIN_PRICE_HOURS * 60) // step_min
+
+
+def max_degraded_load_gap_bins(step_min: int) -> int:
+    """Maximum consecutive missing load-history bins (3 h) scaled to step."""
+    return (MAX_DEGRADED_LOAD_GAP_HOURS * 60) // step_min
 LOAD_HISTORY_MODE_HEALTHY = "healthy"
 LOAD_HISTORY_MODE_DEGRADED = "degraded"
 LOAD_HISTORY_MODE_UNSAFE = "unsafe"
@@ -143,9 +156,8 @@ def _parse_simple_yaml_value(text: str, key: str) -> str | None:
 
 
 def floor_to_step(dt: datetime, step_min: int) -> datetime:
-    dt = dt.replace(second=0, microsecond=0)
-    discard = dt.minute % step_min
-    return dt - timedelta(minutes=discard)
+    minute = dt.minute - (dt.minute % step_min)
+    return dt.replace(minute=minute, second=0, microsecond=0)
 
 
 def parse_forecast_datetime(raw: str, tz: ZoneInfo) -> datetime | None:
@@ -404,9 +416,9 @@ def validate_load_history_records(
         raise LoadHistoryError(
             "Effective prediction horizon must be a positive integer"
         )
-    if type(step_min) is not int or step_min != 30:
+    if type(step_min) is not int or step_min not in SUPPORTED_OPTIMIZATION_STEPS_MIN:
         raise LoadHistoryError(
-            "Native load-history validation requires a 30-minute step"
+            "Native load-history validation requires a 15- or 30-minute step"
         )
     if now.tzinfo is None or now.utcoffset() is None:
         raise LoadHistoryError(
@@ -592,8 +604,9 @@ def validate_load_history_records(
         missing_indices[0] > 0
         and missing_indices[-1] < prediction_horizon - 1
     )
+    max_gap_bins = max_degraded_load_gap_bins(step_min)
     is_bounded = (
-        1 <= len(missing_indices) <= MAX_DEGRADED_LOAD_GAP_BINS
+        1 <= len(missing_indices) <= max_gap_bins
     )
 
     if is_consecutive and has_brackets and is_bounded:
@@ -624,13 +637,13 @@ def validate_load_history_records(
         else "gap is not bracketed inside the required window"
         if not has_brackets
         else (
-            f"gap exceeds {MAX_DEGRADED_LOAD_GAP_BINS} "
-            "30-minute bins"
+            f"gap exceeds {max_gap_bins} "
+            f"{step_min}-minute bins"
         )
     )
     raise LoadHistoryError(
         f"Load history unsafe: {reason}; missing "
-        f"{len(missing_bins_utc)} required 30-minute bin(s): "
+        f"{len(missing_bins_utc)} required {step_min}-minute bin(s): "
         f"{rendered}{suffix}",
         summary=summary,
     )
@@ -656,10 +669,10 @@ def read_load_history_config(share_dir: Path) -> tuple[str, int]:
             "sensor_power_load_no_var_loads must be a non-empty string"
         )
     step_min = config.get("optimization_time_step")
-    if type(step_min) is not int or step_min != 30:
+    if type(step_min) is not int or step_min not in SUPPORTED_OPTIMIZATION_STEPS_MIN:
         raise LoadHistoryError(
             f"Invalid EMHASS config {config_path}: "
-            "optimization_time_step must be 30"
+            "optimization_time_step must be 15 or 30"
         )
     return entity_id.strip(), step_min
 
@@ -702,10 +715,11 @@ def validate_native_load_history(
         now=checked_at,
     )
     logging.info(
-        "HA load history (%s): %d/%d half-hour bins valid for %s; newest sample %s",
+        "HA load history (%s): %d/%d %d-minute bins valid for %s; newest sample %s",
         summary["mode"],
         summary["covered_bins"],
         summary["required_bins"],
+        step_min,
         entity_id,
         summary["newest_sample_at"],
     )
@@ -857,22 +871,171 @@ def publish_ha_input_datetime(
     ) from last_exc
 
 
+def _extract_forecast_price(row: dict[str, Any]) -> float | None:
+    """Parse EUR/kWh from quarter-hourly nested or legacy hourly Zonneplan rows."""
+    pti = row.get("price_tax_included")
+    raw_amount: Any = None
+    if isinstance(pti, dict) and pti.get("amount") is not None:
+        raw_amount = pti["amount"]
+    elif row.get("electricity_price") is not None:
+        raw_amount = row["electricity_price"]
+    if raw_amount is None:
+        return None
+    try:
+        price = float(raw_amount) / 10_000_000
+    except (TypeError, ValueError):
+        return None
+    return price if math.isfinite(price) else None
+
+
+def _detect_forecast_step_min(
+    entries: list[tuple[datetime, float, int | None]],
+) -> int:
+    """Detect native forecast spacing (15, 30, or 60 min)."""
+    durations = [dur for _dt, _price, dur in entries if dur in (15, 30, 60)]
+    if durations:
+        return min(durations)
+
+    unique_ts = sorted({dt for dt, _price, _dur in entries})
+    diffs = [
+        round((right - left).total_seconds() / 60.0)
+        for left, right in zip(unique_ts, unique_ts[1:])
+        if right > left
+    ]
+    if diffs:
+        min_diff = min(diffs)
+        if min_diff <= 15:
+            detected = 15
+        elif min_diff <= 30:
+            detected = 30
+        else:
+            detected = 60
+    else:
+        detected = 60
+
+    if any(dt.minute % 30 != 0 for dt, _price, _dur in entries):
+        return min(detected, 15)
+    if any(dt.minute % 60 != 0 for dt, _price, _dur in entries):
+        return min(detected, 30)
+    return detected
+
+
+def _slots_from_forecast(
+    forecast: list[Any], tz: ZoneInfo
+) -> tuple[dict[datetime, float], int]:
+    """Extract step-floored {slot_start: price} and detected input step_min."""
+    entries: list[tuple[datetime, float, int | None]] = []
+    for row in forecast:
+        if not isinstance(row, dict):
+            continue
+        raw_dt = row.get("start_date")
+        if raw_dt is None:
+            raw_dt = row.get("datetime")
+        price = _extract_forecast_price(row)
+        if raw_dt is None or price is None:
+            continue
+        dt = parse_forecast_datetime(str(raw_dt), tz)
+        if dt is None:
+            logging.warning("Skipping unparseable forecast datetime: %r", raw_dt)
+            continue
+        dur_min: int | None = None
+        raw_end = row.get("end_date")
+        if raw_end is not None:
+            end_dt = parse_forecast_datetime(str(raw_end), tz)
+            if end_dt is not None and end_dt > dt:
+                dur_min = round((end_dt - dt).total_seconds() / 60.0)
+        entries.append((dt, price, dur_min))
+
+    if not entries:
+        return {}, 60
+
+    input_step_min = _detect_forecast_step_min(entries)
+    slots: dict[datetime, float] = {}
+    for dt, price, _dur in entries:
+        slot_utc = floor_to_step(dt, input_step_min).astimezone(timezone.utc)
+        slots[slot_utc] = price
+    return slots, input_step_min
+
+
 def _hourly_from_forecast(forecast: list[Any], tz: ZoneInfo) -> dict[datetime, float]:
     hourly: dict[datetime, float] = {}
     for row in forecast:
         if not isinstance(row, dict):
             continue
         raw_dt = row.get("datetime")
-        raw_price = row.get("electricity_price")
-        if raw_dt is None or raw_price is None:
+        if raw_dt is None:
+            raw_dt = row.get("start_date")
+        price = _extract_forecast_price(row)
+        if raw_dt is None or price is None:
             continue
         dt = parse_forecast_datetime(str(raw_dt), tz)
         if dt is None:
             logging.warning("Skipping unparseable forecast datetime: %r", raw_dt)
             continue
-        hour_start = dt.replace(minute=0, second=0, microsecond=0)
-        hourly[hour_start] = float(raw_price) / 10_000_000
+        hour_start = floor_to_step(dt, 60)
+        hourly[hour_start] = price
     return hourly
+
+
+def align_slots_to_time_step(
+    slots: dict[datetime, float],
+    *,
+    input_step_min: int,
+    step_min: int,
+    slot_start: datetime,
+    tz: ZoneInfo | None = None,
+) -> dict[str, float]:
+    """Align parsed forecast slots (15/30/60 min) to target EMHASS step_min."""
+    out: dict[str, float] = {}
+    target_tz = tz or slot_start.tzinfo
+    slot_start_utc = slot_start.astimezone(timezone.utc)
+
+    if input_step_min == step_min:
+        for slot_dt, price in sorted(
+            slots.items(), key=lambda item: item[0].astimezone(timezone.utc)
+        ):
+            slot_utc = slot_dt.astimezone(timezone.utc)
+            if slot_utc >= slot_start_utc:
+                local_dt = slot_utc.astimezone(target_tz) if target_tz else slot_dt
+                out[local_dt.isoformat()] = round(price, 6)
+        return out
+
+    if input_step_min > step_min and input_step_min % step_min == 0:
+        offsets = range(0, input_step_min, step_min)
+        for base_dt, price in sorted(
+            slots.items(), key=lambda item: item[0].astimezone(timezone.utc)
+        ):
+            base_utc = base_dt.astimezone(timezone.utc)
+            for offset in offsets:
+                slot_utc = base_utc + timedelta(minutes=offset)
+                if slot_utc >= slot_start_utc:
+                    local_dt = (
+                        slot_utc.astimezone(target_tz) if target_tz else slot_utc
+                    )
+                    out[local_dt.isoformat()] = round(price, 6)
+        return out
+
+    if input_step_min < step_min and step_min % input_step_min == 0:
+        buckets: dict[datetime, list[float]] = {}
+        for slot_dt, price in sorted(
+            slots.items(), key=lambda item: item[0].astimezone(timezone.utc)
+        ):
+            local_slot = (
+                slot_dt.astimezone(target_tz) if target_tz else slot_dt
+            )
+            target_utc = floor_to_step(local_slot, step_min).astimezone(
+                timezone.utc
+            )
+            if target_utc >= slot_start_utc:
+                buckets.setdefault(target_utc, []).append(price)
+        for target_utc, vals in sorted(buckets.items()):
+            local_dt = target_utc.astimezone(target_tz) if target_tz else target_utc
+            out[local_dt.isoformat()] = round(sum(vals) / len(vals), 6)
+        return out
+
+    raise ValueError(
+        f"Incompatible forecast step {input_step_min} min and target step {step_min} min"
+    )
 
 
 def expand_hourly_to_time_step(
@@ -881,15 +1044,11 @@ def expand_hourly_to_time_step(
     step_min: int,
     slot_start: datetime,
 ) -> dict[str, float]:
-    """Duplicate each hour into :00 and :30 slots (for 30-min EMHASS step)."""
-    out: dict[str, float] = {}
-    offsets = (0, step_min) if step_min == 30 else (0,)
-    for hour_start, price in sorted(hourly.items()):
-        for offset in offsets:
-            slot = hour_start + timedelta(minutes=offset)
-            if slot >= slot_start:
-                out[slot.isoformat()] = round(price, 6)
-    return out
+    """Expand 60-min slots into step_min slots (e.g. 15 or 30 min)."""
+    effective_step = step_min if 60 % step_min == 0 else 60
+    return align_slots_to_time_step(
+        hourly, input_step_min=60, step_min=effective_step, slot_start=slot_start
+    )
 
 
 @dataclass(frozen=True)
@@ -921,22 +1080,29 @@ def prices_from_ha_state(
     if not isinstance(forecast, list) or not forecast:
         raise RuntimeError(f"Price sensor {price_sensor} has empty forecast attribute")
 
-    hourly = _hourly_from_forecast(forecast, tz)
-    if not hourly:
+    slots, input_step_min = _slots_from_forecast(forecast, tz)
+    if not slots:
         raise RuntimeError("No parseable prices in Zonneplan forecast")
 
-    prices = expand_hourly_to_time_step(
-        hourly, step_min=step_min, slot_start=slot_start
+    prices = align_slots_to_time_step(
+        slots,
+        input_step_min=input_step_min,
+        step_min=step_min,
+        slot_start=slot_start,
+        tz=tz,
     )
-    if len(prices) < MIN_PRICE_SLOTS:
+    min_slots = min_price_slots(step_min)
+    if len(prices) < min_slots:
         config_h = read_prediction_horizon_from_config(share_dir)
         raise RuntimeError(
-            f"Only {len(prices)} price slots after expansion "
-            f"(need >= {MIN_PRICE_SLOTS} minimum, config max {config_h})"
+            f"Only {len(prices)} price slots after alignment "
+            f"(need >= {min_slots} minimum for {step_min}-minute step, config max {config_h})"
         )
     logging.info(
-        "HA prices: %d slots from %s (sensor last_updated=%s)",
+        "HA prices: %d slots (%d-min input -> %d-min step) from %s (sensor last_updated=%s)",
         len(prices),
+        input_step_min,
+        step_min,
         price_sensor,
         state.get("last_updated", "?"),
     )
@@ -1375,10 +1541,12 @@ def resolve_prediction_horizon(share_dir: Path, available_slots: int) -> int:
     same-calendar-day only until then, so slot count shrinks through the afternoon.
     """
     config_h = read_prediction_horizon_from_config(share_dir)
-    if available_slots < MIN_PRICE_SLOTS:
+    step_min = read_optimization_time_step_min(share_dir)
+    min_slots = min_price_slots(step_min)
+    if available_slots < min_slots:
         raise RuntimeError(
             f"Only {available_slots} Zonneplan price slots "
-            f"(need >= {MIN_PRICE_SLOTS} minimum, config max {config_h})"
+            f"(need >= {min_slots} minimum for {step_min}-minute step, config max {config_h})"
         )
     effective = min(config_h, available_slots)
     if effective < config_h:
@@ -2048,7 +2216,10 @@ def main() -> int:
             )
         except LoadHistoryError as exc:
             return _abort_mpc_load_history(
-                args.share_dir, str(exc), summary=exc.summary
+                args.share_dir,
+                str(exc),
+                summary=exc.summary,
+                prediction_horizon=prediction_horizon,
             )
 
         try:

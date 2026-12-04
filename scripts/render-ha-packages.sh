@@ -9,7 +9,7 @@ source "${ROOT}/scripts/lib/source-site-env.sh"
 OUT="${ROOT}/.rendered/home-assistant"
 STAMP="${ROOT}/.rendered/render-stamp"
 
-export ENVOY_PV_ENTITY SIGEN_PLANT_SLUG P1_POWER_NET_ENTITY P1_POWER_CONSUMPTION_ENTITY P1_POWER_PRODUCTION_ENTITY
+export ENVOY_PV_ENTITY SIGEN_PLANT_SLUG P1_POWER_NET_ENTITY P1_POWER_CONSUMPTION_ENTITY P1_POWER_PRODUCTION_ENTITY ZONNEPLAN_PRICE_SENSOR
 
 render_file() {
   local src="$1"
@@ -21,6 +21,7 @@ render_file() {
   content="${content//__P1_POWER_NET_ENTITY__/${P1_POWER_NET_ENTITY}}"
   content="${content//__P1_POWER_CONSUMPTION_ENTITY__/${P1_POWER_CONSUMPTION_ENTITY}}"
   content="${content//__P1_POWER_PRODUCTION_ENTITY__/${P1_POWER_PRODUCTION_ENTITY}}"
+  content="${content//__ZONNEPLAN_PRICE_SENSOR__/${ZONNEPLAN_PRICE_SENSOR}}"
   printf '%s' "$content" > "$dest"
 }
 

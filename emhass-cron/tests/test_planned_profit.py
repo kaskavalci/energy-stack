@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "lib"))
 sys.path.insert(0, str(REPO_ROOT / "emhass-cron"))
 MODULE_PATH = REPO_ROOT / "emhass-cron" / "planned_profit.py"
 SPEC = importlib.util.spec_from_file_location("planned_profit", MODULE_PATH)
@@ -33,6 +34,26 @@ class TargetDateTests(unittest.TestCase):
         forecast = [
             {"datetime": "2026-08-16T14:00:00+00:00", "electricity_price": 1},
             {"datetime": "2026-08-17T00:00:00+00:00", "electricity_price": 1},
+        ]
+        self.assertTrue(planned_profit.forecast_has_target_date(forecast, now=now))
+        self.assertFalse(
+            planned_profit.forecast_has_target_date(forecast[:1], now=now)
+        )
+
+
+    def test_forecast_detects_tomorrow_slot_with_start_date_schema(self):
+        now = datetime(2026, 12, 3, 21, 0, tzinfo=CEST)
+        forecast = [
+            {
+                "start_date": "2026-12-03T21:00:00+01:00",
+                "end_date": "2026-12-03T21:15:00+01:00",
+                "price_tax_included": {"amount": 7495683},
+            },
+            {
+                "start_date": "2026-12-04T00:00:00+01:00",
+                "end_date": "2026-12-04T00:15:00+01:00",
+                "price_tax_included": {"amount": 6000000},
+            },
         ]
         self.assertTrue(planned_profit.forecast_has_target_date(forecast, now=now))
         self.assertFalse(
@@ -439,3 +460,50 @@ class RunPlannedProfitSideEffectTests(unittest.TestCase):
                 secrets_path=secrets,
             )
         mock_publish.assert_called_once()
+
+    def test_side_effect_uses_15_min_step_from_config(self):
+        completed_at = datetime(2026, 12, 3, 21, 15, tzinfo=CEST)
+        forecast = [
+            {
+                "start_date": "2026-12-04T00:00:00+01:00",
+                "end_date": "2026-12-04T00:15:00+01:00",
+                "price_tax_included": {"amount": 6000000},
+            }
+        ]
+        base = datetime.fromisoformat("2026-12-04T00:00:00+01:00")
+        payload = {
+            "optim_status": "Optimal",
+            "row_count": 2,
+            "rows": [
+                {
+                    "timestamp": (base + timedelta(minutes=15 * i)).isoformat(),
+                    "cost_profit": 0.25,
+                    "optim_status": "Optimal",
+                }
+                for i in range(2)
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps({"optimization_time_step": 15}),
+                encoding="utf-8",
+            )
+            planned_profit.run_planned_profit_side_effect(
+                share_dir=share,
+                snapshot=self.snapshot(forecast=forecast),
+                completed_at=completed_at,
+                secrets_path=Path("/nonexistent/secrets.yaml"),
+                docker_runner=lambda *args, **kwargs: MagicMock(
+                    returncode=0,
+                    stdout=json.dumps(payload),
+                    stderr="",
+                ),
+            )
+            record = planned_profit.day_record(share, date(2026, 12, 4))
+            self.assertIsNotNone(record)
+            self.assertEqual(record["planned_eur"], 0.5)
+            self.assertEqual(record["slot_count"], 2)
+            self.assertEqual(
+                record["coverage_end_exclusive"], "2026-12-04T00:30:00+01:00"
+            )

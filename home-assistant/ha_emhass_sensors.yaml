@@ -3,7 +3,7 @@
 # EMHASS inputs: Envoy reports kW; EMHASS retrieve expects W (no unit conversion).
 # Envoy freshness uses raw entity last_updated — not emhass_pv_power_w (template can self-refresh).
 template:
-  # p_pv_forecast state = current 30-minute EMHASS PV forecast (W).
+  # p_pv_forecast state = current 15-minute EMHASS PV forecast (W).
   # Freshness = binary_sensor.emhass_mpc_fresh (not p_pv_forecast.last_updated).
   - binary_sensor:
       - name: EMHASS Envoy required

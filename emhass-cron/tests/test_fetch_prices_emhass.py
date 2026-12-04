@@ -3219,5 +3219,305 @@ class MpcChainFailureClassificationTests(unittest.TestCase):
         )
 
 
+class QuarterHourlyZonneplanTests(unittest.TestCase):
+    TZ = ZoneInfo("Europe/Amsterdam")
+
+    @staticmethod
+    def _freeze_now(now: datetime):
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return now.replace(tzinfo=None)
+                return now.astimezone(tz)
+
+        return FrozenDateTime
+
+    @staticmethod
+    def _qh_row(start: datetime, amount: int, *, include_end: bool = True) -> dict:
+        row: dict[str, Any] = {
+            "start_date": start.isoformat(),
+            "price_tax_included": {"amount": amount},
+            "price_tax_excluded": {"amount": int(amount * 0.85)},
+            "sustainability_score": {"permille": 138},
+        }
+        if include_end:
+            end = (start.astimezone(timezone.utc) + timedelta(minutes=15)).astimezone(
+                start.tzinfo
+            )
+            row["end_date"] = end.isoformat()
+        return row
+
+    def test_parses_quarter_hourly_schema_at_15_min_step_without_truncating_minutes(self):
+        now = datetime(2026, 12, 3, 21, 5, tzinfo=self.TZ)
+        base = datetime(2026, 12, 3, 21, 0, tzinfo=self.TZ)
+        forecast = [
+            self._qh_row(base + timedelta(minutes=15 * i), 2_000_000 + i * 100_000)
+            for i in range(28)
+        ]
+        state = {
+            "state": "0.20",
+            "last_updated": now.isoformat(),
+            "attributes": {"forecast": forecast},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps({"optimization_time_step": 15, "prediction_horizon": 48}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                fetch_prices_emhass, "datetime", self._freeze_now(now)
+            ):
+                prices = fetch_prices_emhass.prices_from_ha_state(
+                    state,
+                    share,
+                    tz_name="Europe/Amsterdam",
+                    price_sensor="sensor.zonneplan_current_quarter_hourly_electricity_tariff",
+                )
+        self.assertEqual(len(prices), 28)
+        self.assertEqual(prices["2026-12-03T21:00:00+01:00"], 0.20)
+        self.assertEqual(prices["2026-12-03T21:15:00+01:00"], 0.21)
+        self.assertEqual(prices["2026-12-03T21:30:00+01:00"], 0.22)
+        self.assertEqual(prices["2026-12-03T21:45:00+01:00"], 0.23)
+
+    def test_quarter_hourly_without_end_date_detects_15_min_spacing(self):
+        now = datetime(2026, 12, 3, 21, 0, tzinfo=self.TZ)
+        forecast = [
+            self._qh_row(
+                now + timedelta(minutes=15 * i),
+                1_500_000 + i * 50_000,
+                include_end=False,
+            )
+            for i in range(24)
+        ]
+        state = {
+            "state": "0.15",
+            "last_updated": now.isoformat(),
+            "attributes": {"forecast": forecast},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps({"optimization_time_step": 15, "prediction_horizon": 48}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                fetch_prices_emhass, "datetime", self._freeze_now(now)
+            ):
+                prices = fetch_prices_emhass.prices_from_ha_state(
+                    state,
+                    share,
+                    tz_name="Europe/Amsterdam",
+                    price_sensor="sensor.zonneplan_qh",
+                )
+        self.assertEqual(len(prices), 24)
+        self.assertEqual(prices["2026-12-03T21:15:00+01:00"], 0.155)
+
+    def test_quarter_hourly_averages_pairs_for_30_min_step_fallback(self):
+        now = datetime(2026, 12, 3, 21, 0, tzinfo=self.TZ)
+        forecast = []
+        for i in range(24):
+            # Alternating 0.10 and 0.20 inside each 30-min block -> avg 0.15
+            amount = 1_000_000 if i % 2 == 0 else 2_000_000
+            forecast.append(self._qh_row(now + timedelta(minutes=15 * i), amount))
+        state = {
+            "state": "0.10",
+            "last_updated": now.isoformat(),
+            "attributes": {"forecast": forecast},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps({"optimization_time_step": 30, "prediction_horizon": 32}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                fetch_prices_emhass, "datetime", self._freeze_now(now)
+            ):
+                prices = fetch_prices_emhass.prices_from_ha_state(
+                    state,
+                    share,
+                    tz_name="Europe/Amsterdam",
+                    price_sensor="sensor.zonneplan_qh",
+                )
+        self.assertEqual(len(prices), 12)
+        self.assertEqual(prices["2026-12-03T21:00:00+01:00"], 0.15)
+        self.assertEqual(prices["2026-12-03T21:30:00+01:00"], 0.15)
+
+    def test_legacy_hourly_expands_into_quarter_hours_at_15_min_step(self):
+        now = datetime(2026, 12, 3, 21, 20, tzinfo=self.TZ)
+        hour_base = datetime(2026, 12, 3, 21, 0, tzinfo=self.TZ)
+        forecast = [
+            {
+                "datetime": (hour_base + timedelta(hours=h)).isoformat(),
+                "electricity_price": 2_000_000 + h * 100_000,
+            }
+            for h in range(8)
+        ]
+        state = {
+            "state": "0.20",
+            "last_updated": now.isoformat(),
+            "attributes": {"forecast": forecast},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps({"optimization_time_step": 15, "prediction_horizon": 48}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                fetch_prices_emhass, "datetime", self._freeze_now(now)
+            ):
+                prices = fetch_prices_emhass.prices_from_ha_state(
+                    state,
+                    share,
+                    tz_name="Europe/Amsterdam",
+                    price_sensor="sensor.zonneplan_legacy",
+                )
+        # 21:00 skipped because slot_start is 21:15 -> 3 slots in hour 21 + 7*4 = 31
+        self.assertEqual(len(prices), 31)
+        self.assertNotIn("2026-12-03T21:00:00+01:00", prices)
+        self.assertEqual(prices["2026-12-03T21:15:00+01:00"], 0.20)
+        self.assertEqual(prices["2026-12-03T21:30:00+01:00"], 0.20)
+        self.assertEqual(prices["2026-12-03T21:45:00+01:00"], 0.20)
+        self.assertEqual(prices["2026-12-03T22:00:00+01:00"], 0.21)
+
+    def test_dst_autumn_fold_preserves_distinct_15_min_slots(self):
+        slot_start = datetime(2026, 10, 25, 1, 45, tzinfo=self.TZ)
+        base_utc = datetime(2026, 10, 24, 23, 45, tzinfo=timezone.utc)
+        forecast = [
+            self._qh_row(
+                (base_utc + timedelta(minutes=15 * i)).astimezone(self.TZ),
+                1_000_000 + i * 10_000,
+            )
+            for i in range(12)
+        ]
+        slots, input_step = fetch_prices_emhass._slots_from_forecast(forecast, self.TZ)
+        self.assertEqual(input_step, 15)
+        aligned = fetch_prices_emhass.align_slots_to_time_step(
+            slots,
+            input_step_min=15,
+            step_min=15,
+            slot_start=slot_start,
+        )
+        self.assertEqual(len(aligned), 12)
+        self.assertIn("2026-10-25T02:15:00+02:00", aligned)
+        self.assertIn("2026-10-25T02:15:00+01:00", aligned)
+
+    def test_min_price_slots_and_horizon_scale_for_15_min_step(self):
+        now = datetime(2026, 12, 3, 21, 0, tzinfo=self.TZ)
+        forecast_23 = [
+            self._qh_row(now + timedelta(minutes=15 * i), 2_000_000)
+            for i in range(23)
+        ]
+        state_23 = {
+            "state": "0.20",
+            "last_updated": now.isoformat(),
+            "attributes": {"forecast": forecast_23},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps({"optimization_time_step": 15, "prediction_horizon": 64}),
+                encoding="utf-8",
+            )
+            with patch.object(
+                fetch_prices_emhass, "datetime", self._freeze_now(now)
+            ):
+                with self.assertRaisesRegex(RuntimeError, "24 minimum"):
+                    fetch_prices_emhass.prices_from_ha_state(
+                        state_23,
+                        share,
+                        tz_name="Europe/Amsterdam",
+                        price_sensor="sensor.zonneplan_qh",
+                    )
+            self.assertEqual(
+                fetch_prices_emhass.resolve_prediction_horizon(share, 48), 48
+            )
+            self.assertEqual(
+                fetch_prices_emhass.resolve_prediction_horizon(share, 96), 64
+            )
+
+
+class QuarterHourlyLoadHistoryTests(unittest.TestCase):
+    TZ = ZoneInfo("Europe/Amsterdam")
+
+    def _records(self, *, horizon: int, missing_indices: set[int]) -> list[dict]:
+        newest = datetime.fromisoformat("2026-12-03T21:16:00+01:00")
+        first = newest - timedelta(minutes=15 * (horizon - 1))
+        return [
+            NativeLoadHistoryValidationTests.record(
+                str(100 + idx * 10),
+                (first + timedelta(minutes=15 * idx)).isoformat(),
+            )
+            for idx in range(horizon)
+            if idx not in missing_indices
+        ]
+
+    def test_read_load_history_config_accepts_15_and_rejects_60(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps(
+                    {
+                        "sensor_power_load_no_var_loads": "sensor.emhass_house_load_sample_w",
+                        "optimization_time_step": 15,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                fetch_prices_emhass.read_load_history_config(share),
+                ("sensor.emhass_house_load_sample_w", 15),
+            )
+            (share / "config.json").write_text(
+                json.dumps(
+                    {
+                        "sensor_power_load_no_var_loads": "sensor.emhass_house_load_sample_w",
+                        "optimization_time_step": 60,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                fetch_prices_emhass.LoadHistoryError, "15 or 30"
+            ):
+                fetch_prices_emhass.read_load_history_config(share)
+
+    def test_15_min_complete_and_12_bin_degraded_and_13_bin_unsafe(self):
+        now = datetime(2026, 12, 3, 21, 18, tzinfo=self.TZ)
+        healthy = fetch_prices_emhass.validate_load_history_records(
+            self._records(horizon=48, missing_indices=set()),
+            prediction_horizon=48,
+            step_min=15,
+            now=now,
+        )
+        self.assertEqual(healthy["mode"], "healthy")
+        self.assertEqual(healthy["covered_bins"], 48)
+
+        degraded = fetch_prices_emhass.validate_load_history_records(
+            self._records(horizon=48, missing_indices=set(range(10, 22))),
+            prediction_horizon=48,
+            step_min=15,
+            now=now,
+        )
+        self.assertEqual(degraded["mode"], "degraded")
+        self.assertEqual(degraded["missing_bin_count"], 12)
+        self.assertEqual(degraded["gap_duration_minutes"], 180)
+
+        with self.assertRaisesRegex(
+            fetch_prices_emhass.LoadHistoryError, "exceeds 12 15-minute bins"
+        ) as raised:
+            fetch_prices_emhass.validate_load_history_records(
+                self._records(horizon=48, missing_indices=set(range(10, 23))),
+                prediction_horizon=48,
+                step_min=15,
+                now=now,
+            )
+        self.assertEqual(raised.exception.summary["mode"], "unsafe")
+        self.assertEqual(raised.exception.summary["missing_bin_count"], 13)
+
+
 if __name__ == "__main__":
     unittest.main()
