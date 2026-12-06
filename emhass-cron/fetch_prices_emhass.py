@@ -16,7 +16,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any
@@ -75,7 +75,28 @@ DEFAULT_SOC_MAX_SENSOR = os.environ.get("EMHASS_SOC_MAX_SENSOR", "input_number.e
 DEFAULT_EMAHASS_SHARE = Path(os.environ.get("EMAHASS_SHARE", "/share"))
 LOAD_COST_CSV = "data_load_cost_forecast.csv"
 PROD_PRICE_CSV = "data_prod_price_forecast.csv"
+def _env_optional_float(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _env_optional_str(name: str) -> str | None:
+    raw = os.environ.get(name, "").strip()
+    return raw or None
+
+
 DEFAULT_EXPORT_PRICE_HAIRCUT = _env_float("EXPORT_PRICE_HAIRCUT_EUR_PER_KWH", 0.04)
+DEFAULT_EXPORT_PRICE_HAIRCUT_EFFECTIVE_DATE = _env_optional_str(
+    "EXPORT_PRICE_HAIRCUT_EFFECTIVE_DATE"
+)
+DEFAULT_EXPORT_PRICE_HAIRCUT_AFTER_DATE = _env_optional_float(
+    "EXPORT_PRICE_HAIRCUT_AFTER_DATE_EUR_PER_KWH"
+)
 DEFAULT_PREDICTION_HORIZON = 48
 MIN_PRICE_HOURS = 6
 MIN_PRICE_SLOTS = 12  # 6 h @ 30 min — use min_price_slots(step_min)
@@ -1158,6 +1179,8 @@ def price_fetch_summary(
     price_sensor: str,
     tz_name: str,
     export_haircut: float,
+    export_haircut_effective_date: date | str | None = None,
+    export_haircut_after_date: float | None = None,
     credentials: tuple[str, str] | None = None,
     snapshot: PriceSnapshot | None = None,
 ) -> dict[str, Any]:
@@ -1194,6 +1217,14 @@ def price_fetch_summary(
         "last_updated": last_updated,
         "last_updated_age_min": round(age_min, 1) if age_min is not None else None,
         "export_price_haircut": export_haircut,
+        **(
+            {
+                "export_price_haircut_effective_date": str(export_haircut_effective_date),
+                "export_price_haircut_after_date": export_haircut_after_date,
+            }
+            if export_haircut_effective_date and export_haircut_after_date is not None
+            else {}
+        ),
     }
 
 
@@ -1204,6 +1235,8 @@ def refresh_price_csvs_from_ha(
     price_sensor: str,
     tz_name: str,
     export_haircut: float,
+    export_haircut_effective_date: date | str | None = None,
+    export_haircut_after_date: float | None = None,
     credentials: tuple[str, str] | None = None,
     snapshot: PriceSnapshot | None = None,
 ) -> tuple[dict[str, float], dict[str, float], Path, Path]:
@@ -1217,7 +1250,13 @@ def refresh_price_csvs_from_ha(
         )
     else:
         prices = snapshot.prices
-    prod_prices = apply_export_haircut(prices, export_haircut)
+    prod_prices = apply_export_haircut(
+        prices,
+        export_haircut,
+        effective_date=export_haircut_effective_date,
+        after_date_haircut=export_haircut_after_date,
+        tz_name=tz_name,
+    )
     load_csv, prod_csv = write_price_csvs(
         prices, prod_prices, share_dir, tz_name=tz_name
     )
@@ -1298,11 +1337,29 @@ def write_mpc_weather_failures(share_dir: Path, err: str) -> None:
 def apply_export_haircut(
     prices: dict[str, float],
     haircut: float,
+    *,
+    effective_date: date | str | None = None,
+    after_date_haircut: float | None = None,
+    tz_name: str = DEFAULT_TZ,
 ) -> dict[str, float]:
-    return {
-        ts: round(max(price - haircut, 0.0), 6)
-        for ts, price in prices.items()
-    }
+    eff_date: date | None = None
+    if effective_date is not None and after_date_haircut is not None:
+        eff_date = (
+            date.fromisoformat(effective_date.strip())
+            if isinstance(effective_date, str)
+            else effective_date
+        )
+    tz = ZoneInfo(tz_name) if eff_date is not None else None
+    result: dict[str, float] = {}
+    for ts, price in prices.items():
+        slot_haircut = haircut
+        if eff_date is not None and after_date_haircut is not None and tz is not None:
+            dt = datetime.fromisoformat(ts)
+            dt_local = dt.replace(tzinfo=tz) if dt.tzinfo is None else dt.astimezone(tz)
+            if dt_local.date() >= eff_date:
+                slot_haircut = after_date_haircut
+        result[ts] = round(max(price - slot_haircut, 0.0), 6)
+    return result
 
 
 def write_price_csvs(
@@ -1827,6 +1884,17 @@ def main() -> int:
         help="EUR/kWh deducted from import for export CSV",
     )
     parser.add_argument(
+        "--export-price-haircut-effective-date",
+        default=DEFAULT_EXPORT_PRICE_HAIRCUT_EFFECTIVE_DATE,
+        help="Optional local YYYY-MM-DD date from which --export-price-haircut-after-date applies",
+    )
+    parser.add_argument(
+        "--export-price-haircut-after-date",
+        type=float,
+        default=DEFAULT_EXPORT_PRICE_HAIRCUT_AFTER_DATE,
+        help="Optional EUR/kWh export haircut applied to slots on/after --export-price-haircut-effective-date",
+    )
+    parser.add_argument(
         "--timezone",
         default=os.environ.get("TZ", DEFAULT_TZ),
         help="Timezone for price slots",
@@ -1998,6 +2066,8 @@ def main() -> int:
                     price_sensor=args.price_sensor,
                     tz_name=args.timezone,
                     export_haircut=args.export_price_haircut,
+                    export_haircut_effective_date=args.export_price_haircut_effective_date,
+                    export_haircut_after_date=args.export_price_haircut_after_date,
                 )
             except (HTTPError, URLError, RuntimeError) as exc:
                 write_run_status(args.share_dir, "prices", ok=False, error=str(exc))
@@ -2011,6 +2081,8 @@ def main() -> int:
                 price_sensor=args.price_sensor,
                 tz_name=args.timezone,
                 export_haircut=args.export_price_haircut,
+                export_haircut_effective_date=args.export_price_haircut_effective_date,
+                export_haircut_after_date=args.export_price_haircut_after_date,
             )
         except (HTTPError, URLError, RuntimeError) as exc:
             write_run_status(args.share_dir, "prices", ok=False, error=str(exc))
@@ -2075,6 +2147,8 @@ def main() -> int:
                     price_sensor=args.price_sensor,
                     tz_name=args.timezone,
                     export_haircut=args.export_price_haircut,
+                    export_haircut_effective_date=args.export_price_haircut_effective_date,
+                    export_haircut_after_date=args.export_price_haircut_after_date,
                     credentials=load_history_credentials,
                 )
             else:
@@ -2091,6 +2165,8 @@ def main() -> int:
                     price_sensor=args.price_sensor,
                     tz_name=args.timezone,
                     export_haircut=args.export_price_haircut,
+                    export_haircut_effective_date=args.export_price_haircut_effective_date,
+                    export_haircut_after_date=args.export_price_haircut_after_date,
                     credentials=load_history_credentials,
                     snapshot=price_snapshot,
                 )
@@ -2186,6 +2262,8 @@ def main() -> int:
                 price_sensor=args.price_sensor,
                 tz_name=args.timezone,
                 export_haircut=args.export_price_haircut,
+                export_haircut_effective_date=args.export_price_haircut_effective_date,
+                export_haircut_after_date=args.export_price_haircut_after_date,
                 credentials=load_history_credentials,
                 snapshot=price_snapshot,
             )

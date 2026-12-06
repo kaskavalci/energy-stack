@@ -3519,5 +3519,65 @@ class QuarterHourlyLoadHistoryTests(unittest.TestCase):
         self.assertEqual(raised.exception.summary["missing_bin_count"], 13)
 
 
+class ScheduledExportHaircutTests(unittest.TestCase):
+    def test_apply_export_haircut_switches_slot_by_slot_at_effective_date(self):
+        prices = {
+            "2026-12-31T23:30:00+01:00": 0.40,
+            "2026-12-31T23:45:00+01:00": 0.40,
+            "2027-01-01T00:00:00+01:00": 0.40,
+            "2027-01-01T00:15:00+01:00": 0.10,
+            # UTC timestamp that corresponds to 2027-01-01T00:00:00+01:00 in CET
+            "2026-12-31T23:00:00+00:00": 0.50,
+        }
+        prod = fetch_prices_emhass.apply_export_haircut(
+            prices,
+            0.04,
+            effective_date="2027-01-01",
+            after_date_haircut=0.15,
+            tz_name="Europe/Amsterdam",
+        )
+        self.assertEqual(prod["2026-12-31T23:30:00+01:00"], 0.36)
+        self.assertEqual(prod["2026-12-31T23:45:00+01:00"], 0.36)
+        self.assertEqual(prod["2027-01-01T00:00:00+01:00"], 0.25)
+        self.assertEqual(prod["2027-01-01T00:15:00+01:00"], 0.0)
+        self.assertEqual(prod["2026-12-31T23:00:00+00:00"], 0.35)
+
+    def test_apply_export_haircut_without_schedule_preserves_flat_haircut(self):
+        prices = {
+            "2026-12-31T23:45:00+01:00": 0.40,
+            "2027-01-01T00:00:00+01:00": 0.40,
+        }
+        prod = fetch_prices_emhass.apply_export_haircut(prices, 0.04)
+        self.assertEqual(prod["2026-12-31T23:45:00+01:00"], 0.36)
+        self.assertEqual(prod["2027-01-01T00:00:00+01:00"], 0.36)
+
+    def test_refresh_price_csvs_applies_scheduled_haircut(self):
+        snapshot = fetch_prices_emhass.PriceSnapshot(
+            state={},
+            prices={
+                "2026-12-31T23:45:00+01:00": 0.40,
+                "2027-01-01T00:00:00+01:00": 0.40,
+            },
+            last_updated="2026-12-31T22:00:00+00:00",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            _, prod, _, prod_csv = fetch_prices_emhass.refresh_price_csvs_from_ha(
+                share / "secrets.yaml",
+                share,
+                price_sensor="sensor.test_price",
+                tz_name="Europe/Amsterdam",
+                export_haircut=0.04,
+                export_haircut_effective_date="2027-01-01",
+                export_haircut_after_date=0.15,
+                snapshot=snapshot,
+            )
+            self.assertEqual(prod["2026-12-31T23:45:00+01:00"], 0.36)
+            self.assertEqual(prod["2027-01-01T00:00:00+01:00"], 0.25)
+            csv_text = prod_csv.read_text(encoding="utf-8")
+            self.assertIn("2026-12-31T23:45:00+01:00,0.36", csv_text)
+            self.assertIn("2027-01-01T00:00:00+01:00,0.25", csv_text)
+
+
 if __name__ == "__main__":
     unittest.main()
