@@ -125,7 +125,7 @@ def min_price_slots(step_min: int) -> int:
 
 
 def max_degraded_load_gap_bins(step_min: int) -> int:
-    """Maximum consecutive missing load-history bins (3 h) scaled to step."""
+    """Maximum missing load-history bins (3 h) scaled to step."""
     return (MAX_DEGRADED_LOAD_GAP_HOURS * 60) // step_min
 LOAD_HISTORY_MODE_HEALTHY = "healthy"
 LOAD_HISTORY_MODE_DEGRADED = "degraded"
@@ -617,10 +617,6 @@ def validate_load_history_records(
         value: index for index, value in enumerate(required_bins_utc)
     }
     missing_indices = [index_by_bin[value] for value in missing_bins_utc]
-    is_consecutive = all(
-        right == left + 1
-        for left, right in zip(missing_indices, missing_indices[1:])
-    )
     has_brackets = (
         missing_indices[0] > 0
         and missing_indices[-1] < prediction_horizon - 1
@@ -630,17 +626,21 @@ def validate_load_history_records(
         1 <= len(missing_indices) <= max_gap_bins
     )
 
-    if is_consecutive and has_brackets and is_bounded:
+    if has_brackets and is_bounded:
         gap_start = missing_bins_utc[0]
         gap_end_exclusive = missing_bins_utc[-1] + timedelta(minutes=step_min)
+        gap_count = 1 + sum(
+            1
+            for left, right in zip(missing_indices, missing_indices[1:])
+            if right != left + 1
+        )
         summary.update(
             {
                 "mode": LOAD_HISTORY_MODE_DEGRADED,
                 "gap_start": gap_start.isoformat(),
                 "gap_end_exclusive": gap_end_exclusive.isoformat(),
-                "gap_duration_minutes": int(
-                    (gap_end_exclusive - gap_start).total_seconds() / 60
-                ),
+                "gap_duration_minutes": len(missing_indices) * step_min,
+                "gap_count": gap_count,
                 "interpolation_method": "emhass_native_linear",
             }
         )
@@ -653,9 +653,7 @@ def validate_load_history_records(
     )
     suffix = "..." if len(missing_bins_utc) > 4 else ""
     reason = (
-        "gap is not one consecutive sequence"
-        if not is_consecutive
-        else "gap is not bracketed inside the required window"
+        "gap is not bracketed inside the required window"
         if not has_brackets
         else (
             f"gap exceeds {max_gap_bins} "

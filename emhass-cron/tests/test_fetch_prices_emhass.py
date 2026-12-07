@@ -289,6 +289,7 @@ class NativeLoadHistoryValidationTests(unittest.TestCase):
         self.assertEqual(summary["covered_bins"], 26)
         self.assertEqual(summary["missing_bin_count"], 6)
         self.assertEqual(summary["gap_duration_minutes"], 180)
+        self.assertEqual(summary["gap_count"], 1)
         self.assertEqual(
             summary["interpolation_method"],
             "emhass_native_linear",
@@ -333,23 +334,44 @@ class NativeLoadHistoryValidationTests(unittest.TestCase):
         )
         self.assertEqual(raised.exception.summary["missing_bins"], [])
 
-    def test_multiple_gaps_are_unsafe(self):
+    def test_multiple_interior_gaps_within_limit_are_degraded(self):
+        summary = fetch_prices_emhass.validate_load_history_records(
+            self.records_with_missing_bins(
+                horizon=32,
+                missing_indices={5, 6, 20},
+            ),
+            prediction_horizon=32,
+            step_min=30,
+            now=self.now,
+        )
+        self.assertEqual(summary["mode"], "degraded")
+        self.assertEqual(summary["covered_bins"], 29)
+        self.assertEqual(summary["missing_bin_count"], 3)
+        self.assertEqual(summary["gap_count"], 2)
+        self.assertEqual(summary["gap_duration_minutes"], 90)
+        self.assertEqual(
+            summary["interpolation_method"],
+            "emhass_native_linear",
+        )
+
+    def test_multiple_interior_gaps_exceeding_limit_are_unsafe(self):
         with self.assertRaises(fetch_prices_emhass.LoadHistoryError) as raised:
             fetch_prices_emhass.validate_load_history_records(
                 self.records_with_missing_bins(
                     horizon=32,
-                    missing_indices={5, 6, 20},
+                    missing_indices={4, 5, 6, 15, 16, 24, 25},
                 ),
                 prediction_horizon=32,
                 step_min=30,
                 now=self.now,
             )
         self.assertEqual(raised.exception.summary["mode"], "unsafe")
+        self.assertEqual(raised.exception.summary["missing_bin_count"], 7)
 
     def test_oldest_and_newest_edge_gaps_are_unsafe(self):
-        for missing_indices in ({0}, {31}):
+        for missing_indices in ({0}, {31}, {0, 10}, {10, 31}):
             with self.subTest(missing_indices=missing_indices):
-                with self.assertRaises(fetch_prices_emhass.LoadHistoryError):
+                with self.assertRaises(fetch_prices_emhass.LoadHistoryError) as raised:
                     fetch_prices_emhass.validate_load_history_records(
                         self.records_with_missing_bins(
                             horizon=32,
@@ -359,6 +381,7 @@ class NativeLoadHistoryValidationTests(unittest.TestCase):
                         step_min=30,
                         now=self.now,
                     )
+                self.assertEqual(raised.exception.summary["mode"], "unsafe")
 
     def test_six_bins_remain_absolute_for_twelve_step_horizon(self):
         summary = fetch_prices_emhass.validate_load_history_records(
@@ -3517,6 +3540,64 @@ class QuarterHourlyLoadHistoryTests(unittest.TestCase):
             )
         self.assertEqual(raised.exception.summary["mode"], "unsafe")
         self.assertEqual(raised.exception.summary["missing_bin_count"], 13)
+
+    def test_15_min_multiple_small_interior_gaps_are_degraded(self):
+        now = datetime(2026, 12, 3, 21, 18, tzinfo=self.TZ)
+        # e.g. 13:00 (1 bin) + 16:00-16:15 (2 bins) = 3 missing bins across 2 gaps
+        summary = fetch_prices_emhass.validate_load_history_records(
+            self._records(horizon=48, missing_indices={14, 26, 27}),
+            prediction_horizon=48,
+            step_min=15,
+            now=now,
+        )
+        self.assertEqual(summary["mode"], "degraded")
+        self.assertEqual(summary["covered_bins"], 45)
+        self.assertEqual(summary["missing_bin_count"], 3)
+        self.assertEqual(summary["gap_count"], 2)
+        self.assertEqual(summary["gap_duration_minutes"], 45)
+        self.assertEqual(
+            summary["interpolation_method"],
+            "emhass_native_linear",
+        )
+
+    def test_15_min_multiple_interior_gaps_exceeding_12_bins_are_unsafe(self):
+        now = datetime(2026, 12, 3, 21, 18, tzinfo=self.TZ)
+        with self.assertRaisesRegex(
+            fetch_prices_emhass.LoadHistoryError, "exceeds 12 15-minute bins"
+        ) as raised:
+            fetch_prices_emhass.validate_load_history_records(
+                self._records(
+                    horizon=48,
+                    missing_indices={5, 6, 7, 8, 9, 10, 20, 21, 22, 23, 24, 25, 35},
+                ),
+                prediction_horizon=48,
+                step_min=15,
+                now=now,
+            )
+        self.assertEqual(raised.exception.summary["mode"], "unsafe")
+        self.assertEqual(raised.exception.summary["missing_bin_count"], 13)
+
+    def test_15_min_edge_gaps_are_unsafe(self):
+        now = datetime(2026, 12, 3, 21, 18, tzinfo=self.TZ)
+        cases = (
+            ({0}, "not bracketed inside the required window"),
+            ({0, 10}, "not bracketed inside the required window"),
+            ({47}, "newest finite sample is stale"),
+            ({10, 47}, "newest finite sample is stale"),
+        )
+        for missing_indices, expected_msg in cases:
+            with self.subTest(missing_indices=missing_indices):
+                with self.assertRaisesRegex(
+                    fetch_prices_emhass.LoadHistoryError,
+                    expected_msg,
+                ) as raised:
+                    fetch_prices_emhass.validate_load_history_records(
+                        self._records(horizon=48, missing_indices=missing_indices),
+                        prediction_horizon=48,
+                        step_min=15,
+                        now=now,
+                    )
+                self.assertEqual(raised.exception.summary["mode"], "unsafe")
 
 
 class ScheduledExportHaircutTests(unittest.TestCase):
