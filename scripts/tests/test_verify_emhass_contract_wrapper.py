@@ -13,9 +13,14 @@ class VerifyEmhassContractWrapperTests(unittest.TestCase):
         text = WRAPPER.read_text(encoding="utf-8")
         self.assertIn("docker-compose.yml", text)
         self.assertIn(
-            'compose["services"]["emhass"]["image"]',
+            'emhass["image"]',
             text,
         )
+        self.assertIn(
+            'emhass["healthcheck"]["test"]',
+            text,
+        )
+        self.assertIn("EMHASS_HEALTHCHECK_CONTRACT_OK", text)
         self.assertIn("emhass_load_gap_contract.py", text)
         self.assertIn("@sha256:", text)
         self.assertNotIn("config/site.env", text)

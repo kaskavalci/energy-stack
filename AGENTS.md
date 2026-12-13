@@ -89,11 +89,27 @@ that Compose backup, then run Compose with its WUD `--env-file` option.
 
 - `docker-compose.yml` must use a fixed EMHASS release version (never `latest`).
   Do not put a digest in Compose.
+- **Changelog-first audit (all upgrades):** Before changing any pinned image
+  (`emhass`, `sigenergy2mqtt`, `mqtt4dsmr`, `homeassistant`), run:
+  `python3 scripts/fetch-release-notes.py <service> <target_tag>`
+  (for EMHASS: `python3 scripts/fetch-release-notes.py emhass <target_tag>`).
+  Read **every** returned release in `(current, target]` (including patch and
+  minor releases — never rely on web-search summaries alone) and produce an
+  upgrade plan covering breaking/default changes (especially auth, tokens,
+  headers, endpoints, config/data paths) against all four EMHASS stack
+  touchpoints:
+  - `docker-compose.yml` (healthcheck, env, volumes, ports)
+  - `emhass-cron/fetch_prices_emhass.py`
+  - `monitor/health_notify.py`
+  - `home-assistant/ha_emhass.yaml` (`rest_command.emhass_publish_data`)
+  Apply any required code, config, or secret updates before deploying.
 - Before changing the EMHASS image, run
-  `./scripts/verify-emhass-load-gap-contract.sh '<version@sha256:digest>'`,
-  the Compose pin tests, and the full cron tests.
-- Record passing output in `docs/verification/emhass/`. Do not infer native
-  interpolation compatibility from release notes alone.
+  `./scripts/verify-emhass-load-gap-contract.sh '<version@sha256:digest>'`
+  (runs both the load-gap interpolation contract and a real-container Compose
+  healthcheck smoke test), the Compose pin tests, and the full cron tests.
+- Record the changelog audit (breaking changes / required actions) and passing
+  verification output in `docs/verification/emhass/`. Do not infer native
+  interpolation or runtime compatibility from release notes alone.
 
 ## Key docs
 
