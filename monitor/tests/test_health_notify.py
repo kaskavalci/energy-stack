@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 import urllib.error
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 
@@ -1105,6 +1106,82 @@ class QuarterHourlyMonitorThresholdTests(unittest.TestCase):
                 )
         cmd = mock_run.call_args.args[0]
         self.assertEqual(cmd[-2:], ["--since", "30m"])
+
+
+class EmhassHttpAuthTests(unittest.TestCase):
+    @staticmethod
+    def _mock_response():
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        resp.read.return_value = b"ok"
+        return resp
+
+    def test_load_emhass_api_token_reads_secrets_and_env_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets = Path(tmp) / "secrets_emhass.yaml"
+            secrets.write_text(
+                'hass_url: http://ha:8123/\n'
+                'long_lived_token: "ha-tok"\n'
+                'emhass_api_token: "monitor-token-123456"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EMHASS_API_TOKEN": "env-tok"}, clear=False):
+                self.assertEqual(
+                    health_notify.load_emhass_api_token(secrets),
+                    "monitor-token-123456",
+                )
+            secrets.write_text(
+                'hass_url: http://ha:8123/\nlong_lived_token: "ha-tok"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EMHASS_API_TOKEN": "env-tok"}, clear=False):
+                self.assertEqual(
+                    health_notify.load_emhass_api_token(secrets),
+                    "env-tok",
+                )
+
+    def test_check_emhass_http_with_token_requests_root_with_bearer_header(self):
+        with patch.object(
+            health_notify.urllib.request,
+            "urlopen",
+            return_value=self._mock_response(),
+        ) as mock_urlopen:
+            err = health_notify.check_emhass_http(
+                "http://emhass:5000/",
+                api_token="monitor-token-123456",
+            )
+        self.assertIsNone(err)
+        req = mock_urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://emhass:5000/")
+        self.assertEqual(req.get_header("Authorization"), "Bearer monitor-token-123456")
+
+    def test_check_emhass_http_without_token_probes_login(self):
+        with patch.object(
+            health_notify.urllib.request,
+            "urlopen",
+            return_value=self._mock_response(),
+        ) as mock_urlopen:
+            err = health_notify.check_emhass_http("http://emhass:5000")
+        self.assertIsNone(err)
+        req = mock_urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://emhass:5000/login")
+        self.assertIsNone(req.get_header("Authorization"))
+
+    def test_check_emhass_http_returns_error_on_http_401(self):
+        with patch.object(
+            health_notify.urllib.request,
+            "urlopen",
+            side_effect=urllib.error.HTTPError(
+                "http://emhass:5000/", 401, "Unauthorized", hdrs=None, fp=None
+            ),
+        ):
+            err = health_notify.check_emhass_http(
+                "http://emhass:5000",
+                api_token="wrong-token",
+            )
+        self.assertIsNotNone(err)
+        self.assertIn("401", err)
 
 
 if __name__ == "__main__":

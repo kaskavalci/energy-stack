@@ -27,6 +27,10 @@ class HaWudDeployTests(unittest.TestCase):
         validator_exit: int = 0,
         upload_failure: str | None = None,
         remote_shell: str = "/bin/sh",
+        ha_secrets: str = (
+            "emhass_publish_url: http://energy.test:5000/action/publish-data\n"
+            'emhass_api_auth_header: "Bearer test-emhass-token-123456"\n'
+        ),
     ) -> tuple[subprocess.CompletedProcess[str], Path, list[str], Path, Path]:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -83,7 +87,7 @@ class HaWudDeployTests(unittest.TestCase):
         )
         (root / "config" / "wud.env").write_text(WUD_ENV, encoding="utf-8")
         (ha_config_dir / "secrets.yaml").write_text(
-            "emhass_publish_url: http://energy.test:5000/action/publish-data\n",
+            ha_secrets,
             encoding="utf-8",
         )
         (ha_config_dir / "configuration.yaml").write_text(
@@ -423,6 +427,14 @@ class HaWudDeployTests(unittest.TestCase):
             self.compose_calls(log),
             [["compose", "-f", str(compose_path), "--env-file", str(env_path), "restart", "homeassistant"]],
         )
+
+    def test_normal_deploy_aborts_when_emhass_api_auth_header_missing(self) -> None:
+        result, log, _, _, _ = self.run_deploy(
+            ha_secrets="emhass_publish_url: http://energy.test:5000/action/publish-data\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("emhass_api_auth_header", result.stderr)
+        self.assertEqual(self.compose_calls(log), [])
 
 
 if __name__ == "__main__":

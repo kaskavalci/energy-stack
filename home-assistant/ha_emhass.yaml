@@ -1,12 +1,13 @@
 # EMHASS standalone on energy host — publish-data to HA via rest_command.
 # EMHASS reads HA via secrets_emhass.yaml (long-lived token on energy Pi).
-# URL: set emhass_publish_url in HA secrets.yaml (see docs/ha-secrets.example.yaml).
+# URL & auth header: set emhass_publish_url and emhass_api_auth_header in HA secrets.yaml (see docs/ha-secrets.example.yaml).
 
 rest_command:
   emhass_publish_data:
     url: !secret emhass_publish_url
     method: POST
     headers:
+      authorization: !secret emhass_api_auth_header
       content-type: application/json
     payload: "{}"
 

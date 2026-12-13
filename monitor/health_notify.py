@@ -78,6 +78,18 @@ def load_ha_config(secrets_path: Path) -> tuple[str, str]:
     return url, token
 
 
+def load_emhass_api_token(secrets_path: Path) -> str | None:
+    if secrets_path.is_file():
+        try:
+            text = secrets_path.read_text(encoding="utf-8")
+            token = _parse_yaml_value(text, "emhass_api_token")
+            if token:
+                return token
+        except (OSError, UnicodeError) as exc:
+            logging.warning("Could not read emhass_api_token from %s: %s", secrets_path, exc)
+    return os.environ.get("EMHASS_API_TOKEN", "").strip() or None
+
+
 def call_ha_service(
     base_url: str,
     token: str,
@@ -936,9 +948,18 @@ def can_notify(
     return True, None
 
 
-def check_emhass_http(base: str) -> str | None:
+def check_emhass_http(base: str, *, api_token: str | None = None) -> str | None:
+    base = base.rstrip("/")
+    if api_token:
+        req = urllib.request.Request(
+            f"{base}/",
+            headers={"Authorization": f"Bearer {api_token}"},
+        )
+    else:
+        req = urllib.request.Request(f"{base}/login")
     try:
-        urllib.request.urlopen(f"{base}/", timeout=8)
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            resp.read()
         return None
     except Exception as exc:
         return f"EMHASS not reachable at {base}: {exc}"
@@ -1256,13 +1277,14 @@ def main() -> int:
     except ValueError as exc:
         logging.error("%s", exc)
         return 1
+    emhass_api_token = load_emhass_api_token(secrets)
 
     if config_err := validate_cache_max_age_config(share):
         logging.error("Invalid EMHASS weather cache config: %s", config_err)
 
     failures: list[tuple[str, str, str]] = []
 
-    if msg := check_emhass_http(DEFAULT_EMAHASS_BASE):
+    if msg := check_emhass_http(DEFAULT_EMAHASS_BASE, api_token=emhass_api_token):
         failures.append(("A6", "EMHASS down", msg))
     if msg := check_weather_failure_in_last_mpc(share):
         failures.append(("B4", "Open-Meteo / PV", msg))

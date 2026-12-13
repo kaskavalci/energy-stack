@@ -1,5 +1,21 @@
 # Active Context
 
+## EMHASS v0.20.0 upgrade — repo-ready, pending operator secret update & deploy (2026-12-13)
+
+- Audited all releases in `(v0.18.7, v0.20.0]` (`v0.18.8`, `v0.18.9`, `v0.18.10`, `v0.18.11`, `v0.19.0`, `v0.20.0`):
+  - `v0.18.10`+ enforces Bearer token auth on all EMHASS routes except `/healthz`, `/login`, `/logout`, `/participant/v1/`.
+  - `v0.20.0` moves generated state (`params.json`, `injection_dict.json`) to private `/data/`, signs `.pkl` files with HMAC-SHA256 (`data_signing.key`), and adds `Host`/`Origin`/CSP guards + `PARAM_BOUNDS`.
+- Changes implemented in repo:
+  - `docker-compose.yml`: bumped `emhass` pin from `v0.18.7` to `v0.20.0`, added `emhass-data:/data` persistent volume (preserving `/data/data_*_forecast.csv` bind mounts), and updated healthcheck from `/` to `/login`.
+  - `emhass-cron/fetch_prices_emhass.py`: added `read_secrets_snapshot()` (single-read during MPC) / `read_emhass_api_token()` (with `EMHASS_API_TOKEN` fallback) and `Authorization: Bearer` header support across `call_emhass_action()`, `ensure_weather_forecast_cache()`, `run_mpc_chain()`, `trigger_dayahead_optim()`, and `main()`.
+  - `monitor/health_notify.py`: added `load_emhass_api_token()` and updated `check_emhass_http()` to authenticate `GET /` with Bearer token (or probe `/login` when unconfigured).
+  - `home-assistant/ha_emhass.yaml` & `scripts/deploy-home-assistant.sh`: added `authorization: !secret emhass_api_auth_header` to `rest_command.emhass_publish_data` and preflighted `emhass_api_auth_header` in HA `secrets.yaml`.
+  - Documented token config in `emhass/secrets_emhass.yaml.example`, `docs/ha-secrets.example.yaml`, `docs/SETUP.md`, `README.md`, `emhass/README.md`, and recorded verification in `docs/verification/emhass/v0.20.0-load-gap-contract.md`.
+- Verification passed:
+  - `./scripts/verify-emhass-load-gap-contract.sh 'ghcr.io/davidusb-geek/emhass:v0.20.0@sha256:48ad791a2101a0a916e145e6182fb4fbdede93edb0fce06df4305c3ea8cc60d2'` (`EMHASS_LOAD_GAP_CONTRACT_OK` 30m/15m + `EMHASS_HEALTHCHECK_CONTRACT_OK`).
+  - Unit tests: `emhass-cron/tests` 139/139, `scripts/tests` 182/182, `monitor/tests` 40/40, `lib/tests` 6/6.
+- **Before deploying:** operator must generate a random `emhass_api_token` (>=16 chars) in gitignored `emhass/secrets_emhass.yaml` and add matching `emhass_api_auth_header: "Bearer <token>"` to live HA `${HA_CONFIG_DIR}/secrets.yaml`.
+
 ## EMHASS discharge self-consumption split & zero export haircut — DEPLOYED & VERIFIED (2026-11-21)
 
 - Split positive discharge handling in `home-assistant/ha_sigen_ems.yaml` (`script.sigen_apply_emhass_plan`) using `sensor.p_grid_forecast`:

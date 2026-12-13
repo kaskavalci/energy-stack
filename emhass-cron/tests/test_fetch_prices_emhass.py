@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -3658,6 +3659,220 @@ class ScheduledExportHaircutTests(unittest.TestCase):
             csv_text = prod_csv.read_text(encoding="utf-8")
             self.assertIn("2026-12-31T23:45:00+01:00,0.36", csv_text)
             self.assertIn("2027-01-01T00:00:00+01:00,0.25", csv_text)
+
+
+class EmhassApiAuthTests(unittest.TestCase):
+    @staticmethod
+    def _mock_response(body: bytes = b"ok"):
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        resp.read.return_value = body
+        return resp
+
+    def test_call_emhass_action_sends_bearer_token_when_provided(self):
+        with patch.object(
+            fetch_prices_emhass,
+            "urlopen",
+            return_value=self._mock_response(b"published"),
+        ) as mock_urlopen:
+            out = fetch_prices_emhass.call_emhass_action(
+                "http://emhass:5000",
+                "publish-data",
+                {},
+                api_token="secret-emhass-token",
+            )
+        self.assertEqual(out, "published")
+        req = mock_urlopen.call_args.args[0]
+        self.assertEqual(req.get_header("Authorization"), "Bearer secret-emhass-token")
+        self.assertEqual(req.get_header("Content-type"), "application/json")
+
+    def test_call_emhass_action_omits_authorization_without_token(self):
+        with patch.object(
+            fetch_prices_emhass,
+            "urlopen",
+            return_value=self._mock_response(b"ok"),
+        ) as mock_urlopen:
+            fetch_prices_emhass.call_emhass_action("http://emhass:5000", "publish-data")
+        req = mock_urlopen.call_args.args[0]
+        self.assertIsNone(req.get_header("Authorization"))
+
+    def test_read_emhass_api_token_from_secrets_and_env_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets = Path(tmp) / "secrets_emhass.yaml"
+            secrets.write_text(
+                'hass_url: http://ha:8123/\n'
+                'long_lived_token: "ha-tok"\n'
+                'emhass_api_token: "file-token-1234567890"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EMHASS_API_TOKEN": "env-token-1234567890"}, clear=False):
+                self.assertEqual(
+                    fetch_prices_emhass.read_emhass_api_token(secrets),
+                    "file-token-1234567890",
+                )
+            secrets.write_text(
+                'hass_url: http://ha:8123/\nlong_lived_token: "ha-tok"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EMHASS_API_TOKEN": "env-token-1234567890"}, clear=False):
+                self.assertEqual(
+                    fetch_prices_emhass.read_emhass_api_token(secrets),
+                    "env-token-1234567890",
+                )
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertIsNone(fetch_prices_emhass.read_emhass_api_token(secrets))
+
+    def test_read_secrets_snapshot_reads_file_once_and_extracts_emhass_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets = Path(tmp) / "secrets_emhass.yaml"
+            secrets.write_text(
+                'hass_url: http://ha:8123\n'
+                'long_lived_token: "ha-tok"\n'
+                'emhass_api_token: "emhass-tok-12345678"\n',
+                encoding="utf-8",
+            )
+            hass_url, ha_token, emhass_token = fetch_prices_emhass.read_secrets_snapshot(
+                secrets
+            )
+        self.assertEqual(hass_url, "http://ha:8123/")
+        self.assertEqual(ha_token, "ha-tok")
+        self.assertEqual(emhass_token, "emhass-tok-12345678")
+
+    def test_run_mpc_chain_forwards_api_token_to_all_emhass_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps(
+                    {
+                        "open_meteo_cache_max_age": 150,
+                        "optimization_time_step": 30,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(
+                    fetch_prices_emhass,
+                    "weather_cache_refresh_reason",
+                    return_value=None,
+                ),
+                patch.object(
+                    fetch_prices_emhass,
+                    "weather_cache_stale_reason",
+                    return_value=None,
+                ),
+                patch.object(
+                    fetch_prices_emhass,
+                    "call_emhass_action",
+                    return_value="ok",
+                ) as mock_action,
+            ):
+                fetch_prices_emhass.run_mpc_chain(
+                    "http://emhass:5000",
+                    soc_init=0.5,
+                    soc_final=0.2,
+                    prediction_horizon=32,
+                    share_dir=share,
+                    api_token="mpc-token-1234567890",
+                )
+        actions = [c.args[1] for c in mock_action.call_args_list]
+        self.assertEqual(
+            actions,
+            ["weather-forecast-cache", "naive-mpc-optim", "publish-data"],
+        )
+        for c in mock_action.call_args_list:
+            self.assertEqual(c.kwargs["api_token"], "mpc-token-1234567890")
+
+    def test_main_publish_and_refresh_weather_forward_api_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            (share / "config.json").write_text(
+                json.dumps(
+                    {
+                        "open_meteo_cache_max_age": 150,
+                        "optimization_time_step": 30,
+                        "prediction_horizon": 32,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            secrets = share / "secrets_emhass.yaml"
+            secrets.write_text(
+                'hass_url: http://ha:8123/\n'
+                'long_lived_token: "ha-tok"\n'
+                'emhass_api_token: "cli-token-1234567890"\n',
+                encoding="utf-8",
+            )
+            with (
+                patch.object(
+                    fetch_prices_emhass,
+                    "call_emhass_action",
+                    return_value="published",
+                ) as mock_action,
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "fetch_prices_emhass.py",
+                        "--action",
+                        "publish",
+                        "--share-dir",
+                        str(share),
+                        "--secrets",
+                        str(secrets),
+                    ],
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc_pub = fetch_prices_emhass.main()
+            self.assertEqual(rc_pub, 0)
+            self.assertEqual(
+                mock_action.call_args.kwargs["api_token"],
+                "cli-token-1234567890",
+            )
+
+            with (
+                patch.object(
+                    fetch_prices_emhass,
+                    "weather_cache_refresh_reason",
+                    return_value="forced",
+                ),
+                patch.object(
+                    fetch_prices_emhass,
+                    "clear_weather_cache_files",
+                ),
+                patch.object(
+                    fetch_prices_emhass,
+                    "weather_cache_stale_reason",
+                    return_value=None,
+                ),
+                patch.object(
+                    fetch_prices_emhass,
+                    "call_emhass_action",
+                    return_value="cached",
+                ) as mock_weather_action,
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "fetch_prices_emhass.py",
+                        "--action",
+                        "refresh-weather",
+                        "--force-weather",
+                        "--share-dir",
+                        str(share),
+                        "--secrets",
+                        str(secrets),
+                    ],
+                ),
+            ):
+                rc_wx = fetch_prices_emhass.main()
+            self.assertEqual(rc_wx, 0)
+            self.assertEqual(
+                mock_weather_action.call_args.kwargs["api_token"],
+                "cli-token-1234567890",
+            )
 
 
 if __name__ == "__main__":

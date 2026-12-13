@@ -122,9 +122,14 @@ remote "docker info >/dev/null" || {
   exit 1
 }
 
-echo "Preflight: emhass_publish_url in HA secrets.yaml..."
+echo "Preflight: emhass_publish_url and emhass_api_auth_header in HA secrets.yaml..."
 if ! remote "grep -q '^emhass_publish_url:' '${HA_CONFIG_DIR}/secrets.yaml' 2>/dev/null"; then
   echo "Missing emhass_publish_url in ${HA_CONFIG_DIR}/secrets.yaml on Home Assistant." >&2
+  echo "Add the key from docs/ha-secrets.example.yaml — see docs/SETUP.md" >&2
+  exit 1
+fi
+if ! remote "grep -q '^emhass_api_auth_header:' '${HA_CONFIG_DIR}/secrets.yaml' 2>/dev/null"; then
+  echo "Missing emhass_api_auth_header in ${HA_CONFIG_DIR}/secrets.yaml on Home Assistant." >&2
   echo "Add the key from docs/ha-secrets.example.yaml — see docs/SETUP.md" >&2
   exit 1
 fi

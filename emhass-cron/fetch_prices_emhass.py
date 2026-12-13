@@ -236,13 +236,7 @@ def fetch_ha_state(
     return state
 
 
-def read_load_history_credentials(secrets_path: Path) -> tuple[str, str]:
-    if not secrets_path.is_file():
-        raise LoadHistoryError(f"Secrets file not found: {secrets_path}")
-    try:
-        text = secrets_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise LoadHistoryError("Could not read Home Assistant secrets") from exc
+def _parse_ha_credentials_text(text: str) -> tuple[str, str]:
     hass_url = _parse_simple_yaml_value(text, "hass_url")
     token = _parse_simple_yaml_value(text, "long_lived_token")
     if not hass_url or not token:
@@ -274,6 +268,39 @@ def read_load_history_credentials(secrets_path: Path) -> tuple[str, str]:
             "Invalid Home Assistant load-history request configuration"
         ) from exc
     return hass_url, token
+
+
+def read_secrets_snapshot(secrets_path: Path) -> tuple[str, str, str | None]:
+    if not secrets_path.is_file():
+        raise LoadHistoryError(f"Secrets file not found: {secrets_path}")
+    try:
+        text = secrets_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise LoadHistoryError("Could not read Home Assistant secrets") from exc
+    hass_url, token = _parse_ha_credentials_text(text)
+    emhass_api_token = (
+        _parse_simple_yaml_value(text, "emhass_api_token")
+        or os.environ.get("EMHASS_API_TOKEN", "").strip()
+        or None
+    )
+    return hass_url, token, emhass_api_token
+
+
+def read_load_history_credentials(secrets_path: Path) -> tuple[str, str]:
+    hass_url, token, _ = read_secrets_snapshot(secrets_path)
+    return hass_url, token
+
+
+def read_emhass_api_token(secrets_path: Path) -> str | None:
+    if secrets_path.is_file():
+        try:
+            text = secrets_path.read_text(encoding="utf-8")
+            token = _parse_simple_yaml_value(text, "emhass_api_token")
+            if token:
+                return token
+        except (OSError, UnicodeError) as exc:
+            logging.warning("Could not read emhass_api_token from %s: %s", secrets_path, exc)
+    return os.environ.get("EMHASS_API_TOKEN", "").strip() or None
 
 
 def fetch_load_history_from_ha(
@@ -1451,10 +1478,14 @@ def call_emhass_action(
     payload: dict[str, Any] | None = None,
     *,
     timeout: float = 180,
+    api_token: str | None = None,
 ) -> str:
     url = f"{base_url.rstrip('/')}/action/{action}"
     body = json.dumps(payload or {}).encode("utf-8")
-    req = Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    headers = {"Content-Type": "application/json"}
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
+    req = Request(url, data=body, headers=headers, method="POST")
     with urlopen(req, timeout=timeout) as response:
         return response.read().decode("utf-8")
 
@@ -1478,11 +1509,18 @@ def call_emhass_action_with_retry(
     timeout: float = 120,
     max_attempts: int = 3,
     backoff_seconds: tuple[float, ...] = WEATHER_CACHE_RETRY_BACKOFF_S,
+    api_token: str | None = None,
 ) -> str:
     last_exc: BaseException | None = None
     for attempt in range(1, max_attempts + 1):
         try:
-            return call_emhass_action(base_url, action, payload, timeout=timeout)
+            return call_emhass_action(
+                base_url,
+                action,
+                payload,
+                timeout=timeout,
+                api_token=api_token,
+            )
         except (HTTPError, URLError) as exc:
             last_exc = exc
             if not _is_retriable_emhass_error(exc) or attempt >= max_attempts:
@@ -1514,6 +1552,7 @@ def trigger_dayahead_optim(
     soc_min: float | None = None,
     soc_max: float | None = None,
     timeout: float = 180,
+    api_token: str | None = None,
 ) -> str:
     payload: dict[str, Any] = {}
     if load_cost is not None:
@@ -1527,7 +1566,13 @@ def trigger_dayahead_optim(
         payload["battery_minimum_state_of_charge"] = soc_min
     if soc_max is not None:
         payload["battery_maximum_state_of_charge"] = soc_max
-    return call_emhass_action(base_url, "dayahead-optim", payload, timeout=timeout)
+    return call_emhass_action(
+        base_url,
+        "dayahead-optim",
+        payload,
+        timeout=timeout,
+        api_token=api_token,
+    )
 
 
 def read_soc_final_from_config(share_dir: Path) -> float | None:
@@ -1644,6 +1689,7 @@ def ensure_weather_forecast_cache(
     *,
     cache_timeout: float = 120,
     force: bool = False,
+    api_token: str | None = None,
 ) -> None:
     reason = weather_cache_refresh_reason(share_dir, prediction_horizon, force=force)
     if reason:
@@ -1653,7 +1699,11 @@ def ensure_weather_forecast_cache(
         logging.info("Weather cache OK for %d-step MPC horizon", prediction_horizon)
 
     call_emhass_action_with_retry(
-        base_url, "weather-forecast-cache", {}, timeout=cache_timeout
+        base_url,
+        "weather-forecast-cache",
+        {},
+        timeout=cache_timeout,
+        api_token=api_token,
     )
 
     still = weather_cache_stale_reason(share_dir, prediction_horizon, force=False)
@@ -1664,7 +1714,11 @@ def ensure_weather_forecast_cache(
         )
         clear_weather_cache_files()
         call_emhass_action_with_retry(
-            base_url, "weather-forecast-cache", {}, timeout=cache_timeout
+            base_url,
+            "weather-forecast-cache",
+            {},
+            timeout=cache_timeout,
+            api_token=api_token,
         )
         still = weather_cache_stale_reason(share_dir, prediction_horizon, force=False)
         if still:
@@ -1686,6 +1740,7 @@ def run_mpc_chain(
     optim_timeout: float = 180,
     publish_timeout: float = 60,
     force_weather: bool = False,
+    api_token: str | None = None,
 ) -> None:
     ensure_weather_forecast_cache(
         base_url,
@@ -1693,6 +1748,7 @@ def run_mpc_chain(
         prediction_horizon,
         cache_timeout=cache_timeout,
         force=force_weather,
+        api_token=api_token,
     )
 
     mpc_payload = build_naive_mpc_payload(
@@ -1704,9 +1760,21 @@ def run_mpc_chain(
     )
 
     logging.info("MPC: naive-mpc-optim (CSV prices, cache-only weather, native naive load)")
-    call_emhass_action(base_url, "naive-mpc-optim", mpc_payload, timeout=optim_timeout)
+    call_emhass_action(
+        base_url,
+        "naive-mpc-optim",
+        mpc_payload,
+        timeout=optim_timeout,
+        api_token=api_token,
+    )
     logging.info("MPC: publish-data to Home Assistant")
-    call_emhass_action(base_url, "publish-data", {}, timeout=publish_timeout)
+    call_emhass_action(
+        base_url,
+        "publish-data",
+        {},
+        timeout=publish_timeout,
+        api_token=api_token,
+    )
 
 
 def finalize_successful_mpc_run(
@@ -1976,10 +2044,12 @@ def main() -> int:
 
     load_history_config: tuple[str, int] | None = None
     load_history_credentials: tuple[str, str] | None = None
+    emhass_api_token: str | None = None
     if args.action == "mpc" and not args.write_only and not args.soc_refresh:
         try:
             load_history_config = read_load_history_config(args.share_dir)
-            load_history_credentials = read_load_history_credentials(args.secrets)
+            hass_url, ha_token, emhass_api_token = read_secrets_snapshot(args.secrets)
+            load_history_credentials = (hass_url, ha_token)
         except LoadHistoryError as exc:
             if args.dry_run:
                 print(
@@ -2031,6 +2101,7 @@ def main() -> int:
                 args.share_dir,
                 horizon,
                 force=force,
+                api_token=read_emhass_api_token(args.secrets),
             )
         except (HTTPError, URLError, RuntimeError) as exc:
             write_run_status(
@@ -2049,7 +2120,15 @@ def main() -> int:
             print(json.dumps({"action": "publish-data"}, indent=2))
             return 0
         try:
-            print(call_emhass_action(args.emhass_base, "publish-data", {}, timeout=60).strip())
+            print(
+                call_emhass_action(
+                    args.emhass_base,
+                    "publish-data",
+                    {},
+                    timeout=60,
+                    api_token=read_emhass_api_token(args.secrets),
+                ).strip()
+            )
         except (HTTPError, URLError) as exc:
             logging.error("publish-data failed: %s", exc)
             return 1
@@ -2101,7 +2180,15 @@ def main() -> int:
             print(json.dumps({"soc_init": soc_init, "soc_min": soc_min, "soc_max": soc_max, "prices": "csv_cache"}, indent=2))
             return 0
         try:
-            result = trigger_dayahead_optim(args.emhass_base, None, None, soc_init=soc_init, soc_min=soc_min, soc_max=soc_max)
+            result = trigger_dayahead_optim(
+                args.emhass_base,
+                None,
+                None,
+                soc_init=soc_init,
+                soc_min=soc_min,
+                soc_max=soc_max,
+                api_token=read_emhass_api_token(args.secrets),
+            )
         except (HTTPError, URLError) as exc:
             write_run_status(args.share_dir, "soc_refresh", ok=False, error=str(exc))
             return 1
@@ -2308,6 +2395,7 @@ def main() -> int:
                 prediction_horizon=prediction_horizon,
                 share_dir=args.share_dir,
                 force_weather=args.force_weather,
+                api_token=emhass_api_token,
             )
         except HTTPError as exc:
             err = f"HTTP {exc.code}: {exc.read().decode()[:300]}"
