@@ -118,10 +118,10 @@ shows `secondary_info: last-updated` on every row.
 | Entity | Source |
 |--------|--------|
 | `sensor.sigenergy2mqtt_health` | `sigenergy2mqtt/health/state` (`default_entity_id`, `expire_after: 180`) |
-| `binary_sensor.sigenergy2mqtt_mqtt_connected` | attributes `mqtt_connected` → ON/OFF payloads, `expire_after: 180` |
-| `binary_sensor.sigenergy2mqtt_modbus_connected` | attributes `modbus_connected` → ON/OFF payloads, `expire_after: 180` |
-| `sensor.sigenergy2mqtt_overdue_topics` | attributes `overdue_topics`, `expire_after: 180` |
-| `sensor.sigenergy2mqtt_health_timestamp` | attributes Unix epoch `timestamp`, `expire_after: 180` |
+| `binary_sensor.sigenergy2mqtt_mqtt_connected` | attributes `MQTT Connected` (fallback `mqtt_connected`) → ON/OFF payloads, `expire_after: 180` |
+| `binary_sensor.sigenergy2mqtt_modbus_connected` | attributes `Modbus Connected` (fallback `modbus_connected`) → ON/OFF payloads, `expire_after: 180` |
+| `sensor.sigenergy2mqtt_overdue_topics` | attributes `Overdue Topics` (fallback `overdue_topics`), `expire_after: 180` |
+| `sensor.sigenergy2mqtt_health_timestamp` | attributes Unix epoch `timestamp` (fallback `Timestamp`; `unknown` if omitted), `expire_after: 180` |
 
 On this site `monitored_topics` is currently **0**, so `overdue_topics` stays
 **0** vacuously — prefer **health state**, the **connected** binaries, and

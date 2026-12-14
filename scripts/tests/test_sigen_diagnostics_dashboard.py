@@ -13,7 +13,18 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD = REPO_ROOT / "home-assistant" / "dashboards" / "sigen_diagnostics.yaml"
 PACKAGE = REPO_ROOT / "home-assistant" / "ha_sigen_diagnostics.yaml"
 
-# Live health attributes payload sample (energy host, 2026-08-05)
+# Live health attributes payload sample (sigenergy2mqtt:2026.12.12, Title Case keys)
+HEALTH_ATTRIBUTES_TITLE_CASE_FIXTURE = {
+    "status": "healthy",
+    "Uptime_secs": 186.134770279,
+    "Modbus Connections": 1,
+    "MQTT Connections": 4,
+    "Monitored Topics": 263,
+    "Overdue Topics": 0,
+    "Modbus Connected": True,
+    "MQTT Connected": True,
+}
+# Legacy health attributes payload sample (energy host, 2026-08-05, snake_case keys)
 HEALTH_ATTRIBUTES_FIXTURE = {
     "status": "healthy",
     "mqtt_connected": True,
@@ -124,27 +135,53 @@ class SigenDiagnosticsPackageTests(unittest.TestCase):
             self.assertEqual(s["expire_after"], HEALTH_EXPIRE_AFTER)
             self.assertNotIn("object_id", s)
         self.assertEqual(
-            overdue["value_template"], "{{ value_json.overdue_topics }}"
+            overdue["value_template"],
+            "{{ value_json.get('Overdue Topics', value_json.get('overdue_topics')) }}",
         )
         self.assertEqual(ts["device_class"], "timestamp")
         self.assertEqual(
             ts["value_template"],
-            "{{ (value_json.timestamp | int) | as_datetime }}",
+            "{% set ts = value_json.get('timestamp', value_json.get('Timestamp')) %}"
+            "{{ (ts | int) | as_datetime if ts is not none else none }}",
         )
 
+    def test_overdue_topics_title_case_and_fallback(self) -> None:
+        overdue = self.sensors["sensor.sigenergy2mqtt_overdue_topics"]
+        expr = overdue["value_template"].strip().removeprefix("{{").removesuffix("}}").strip()
+        eval_tpl = lambda payload: eval(expr, {"__builtins__": {}}, {"value_json": payload})  # noqa: S307
+
+        # New Title Case payload (2026.12.12)
+        self.assertEqual(eval_tpl(HEALTH_ATTRIBUTES_TITLE_CASE_FIXTURE), 0)
+        self.assertEqual(eval_tpl({**HEALTH_ATTRIBUTES_TITLE_CASE_FIXTURE, "Overdue Topics": 4}), 4)
+        # Legacy snake_case fallback
+        self.assertEqual(eval_tpl(HEALTH_ATTRIBUTES_FIXTURE), 0)
+        self.assertEqual(eval_tpl({**HEALTH_ATTRIBUTES_FIXTURE, "overdue_topics": 3}), 3)
+        # Falsy Title Case value (0) must not fall back to legacy key
+        self.assertEqual(eval_tpl({"Overdue Topics": 0, "overdue_topics": 5}), 0)
+        # Missing keys return None without raising
+        self.assertIsNone(eval_tpl({}))
+
     def test_timestamp_template_matches_live_fixture(self) -> None:
-        # Mirror HA template intent in Python for the documented payload.
+        # Mirror HA template intent in Python for legacy, Title Case, and missing timestamp payloads.
         from datetime import datetime, timezone
 
-        rendered = datetime.fromtimestamp(
-            int(HEALTH_ATTRIBUTES_FIXTURE["timestamp"]), tz=timezone.utc
-        ).isoformat()
-        self.assertEqual(rendered, HEALTH_TIMESTAMP_ISO)
+        def render_timestamp(payload: Mapping[str, Any]) -> str | None:
+            ts = payload.get("timestamp", payload.get("Timestamp"))
+            if ts is None:
+                return None
+            return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
+
+        # Legacy snake_case payload with Unix epoch timestamp
+        self.assertEqual(render_timestamp(HEALTH_ATTRIBUTES_FIXTURE), HEALTH_TIMESTAMP_ISO)
+        # Title Case Timestamp fallback
+        self.assertEqual(render_timestamp({"Timestamp": 1785955534}), HEALTH_TIMESTAMP_ISO)
+        # New 2026.12.12 payload omits timestamp -> renders None cleanly
+        self.assertIsNone(render_timestamp(HEALTH_ATTRIBUTES_TITLE_CASE_FIXTURE))
 
     def test_binary_connected_payload_mapping(self) -> None:
-        for eid, key in (
-            ("binary_sensor.sigenergy2mqtt_mqtt_connected", "mqtt_connected"),
-            ("binary_sensor.sigenergy2mqtt_modbus_connected", "modbus_connected"),
+        for eid, title_key, legacy_key in (
+            ("binary_sensor.sigenergy2mqtt_mqtt_connected", "MQTT Connected", "mqtt_connected"),
+            ("binary_sensor.sigenergy2mqtt_modbus_connected", "Modbus Connected", "modbus_connected"),
         ):
             s = self.binary[eid]
             self.assertEqual(s["state_topic"], "sigenergy2mqtt/health/attributes")
@@ -153,12 +190,23 @@ class SigenDiagnosticsPackageTests(unittest.TestCase):
             self.assertEqual(s["payload_off"], "OFF")
             self.assertEqual(
                 s["value_template"],
-                "{{ 'ON' if value_json." + key + " else 'OFF' }}",
+                f"{{{{ 'ON' if value_json.get('{title_key}', value_json.get('{legacy_key}')) else 'OFF' }}}}",
             )
             self.assertNotIn("object_id", s)
-            # Fixture resolves to ON when connected true
-            connected = HEALTH_ATTRIBUTES_FIXTURE[key]
-            self.assertEqual("ON" if connected else "OFF", "ON")
+
+            expr = s["value_template"].strip().removeprefix("{{").removesuffix("}}").strip()
+            eval_tpl = lambda payload: eval(expr, {"__builtins__": {}}, {"value_json": payload})  # noqa: S307
+
+            # New Title Case payload (True and False)
+            self.assertEqual(eval_tpl(HEALTH_ATTRIBUTES_TITLE_CASE_FIXTURE), "ON")
+            self.assertEqual(eval_tpl({**HEALTH_ATTRIBUTES_TITLE_CASE_FIXTURE, title_key: False}), "OFF")
+            # Legacy snake_case fallback (True and False)
+            self.assertEqual(eval_tpl(HEALTH_ATTRIBUTES_FIXTURE), "ON")
+            self.assertEqual(eval_tpl({**HEALTH_ATTRIBUTES_FIXTURE, legacy_key: False}), "OFF")
+            # Falsy Title Case value (False) must not fall back to legacy True
+            self.assertEqual(eval_tpl({title_key: False, legacy_key: True}), "OFF")
+            # Missing keys resolve cleanly to OFF without raising
+            self.assertEqual(eval_tpl({}), "OFF")
 
 
 class SigenDiagnosticsDashboardTests(unittest.TestCase):
