@@ -23,8 +23,15 @@ Deploying energy-stack HA packages before P1 aliases exist will leave templates 
 | `P1_POWER_NET_ENTITY` | `sensor.electricity_meter_power_net` | House load, monitoring |
 | `P1_POWER_CONSUMPTION_ENTITY` | `sensor.electricity_meter_power_consumption` | Monitoring, dashboard |
 | `P1_POWER_PRODUCTION_ENTITY` | `sensor.electricity_meter_power_production` | Monitoring, dashboard |
-| `ZONNEPLAN_PRICE_SENSOR` | `sensor.zonneplan_current_electricity_tariff` | emhass-cron (docker env) |
-| `EMHASS_SOC_SENSOR` | `sensor.sigen_0_plant_battery_soc` | MPC `soc_init` |
+| `ZONNEPLAN_PRICE_SENSOR` | `sensor.zonneplan_current_electricity_tariff` | emhass-cron (docker env), room heating |
+| `ZONNEPLAN_GAS_PRICE_SENSOR` | `sensor.zonneplan_current_tariff_gas` | Room heating gas-vs-airco cost comparison |
+| `EMHASS_SOC_SENSOR` | `sensor.sigen_0_plant_battery_soc` | MPC `soc_init`, room heating tie-breaker |
+| `KIDS_ROOM_AIRCO_CLIMATE` | `climate.kids_room_airco` | Daikin Onecta climate entity (Kids Room) |
+| `GUEST_ROOM_AIRCO_CLIMATE` | `climate.guest_room_airco` | Daikin Onecta climate entity (Guest Room) |
+| `KIDS_ROOM_AIRCO_OUTDOOR_TEMP_SENSOR` | `sensor.kids_room_airco_climatecontrol_outdoor_temperature` | Daikin outdoor temp for COP curve |
+| `AIRCO_RATELIMIT_REMAINING_SENSOR` | `sensor.kids_room_airco_ratelimit_remaining_day` | Onecta daily API quota guard |
+| `KIDS_ROOM_TADO_CLIMATE` | `climate.tado_smart_radiator_thermostat_CHANGE_ME` | Local HomeKit Tado valve (Kids Room) |
+| `GUEST_ROOM_TADO_CLIMATE` | `climate.tado_smart_radiator_thermostat_CHANGE_ME` | Local HomeKit Tado valve (Guest Room) |
 
 ## Owned packages
 
