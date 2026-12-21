@@ -1,0 +1,3 @@
+{
+  "install": "set -euo pipefail; [ -d .venv ] || python3 -m venv .venv; .venv/bin/pip install --quiet -r scripts/lib/requirements.txt; plugin_dir=\"${HOME}/.gemini/config/plugins/superpowers\"; mkdir -p \"$(dirname \"${plugin_dir}\")\"; if [ -d \"${plugin_dir}/.git\" ]; then git -C \"${plugin_dir}\" pull --ff-only; elif [ ! -e \"${plugin_dir}\" ]; then git clone --depth 1 https://github.com/obra/superpowers.git \"${plugin_dir}\"; fi"
+}
