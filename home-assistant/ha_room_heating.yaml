@@ -220,6 +220,10 @@ script:
         default: ""
         selector:
           text:
+      notify_on_failure:
+        default: true
+        selector:
+          boolean:
     sequence:
       - variables:
           smart_on: "{{ is_state('input_boolean.' ~ room_key ~ '_smart_heating', 'on') }}"
@@ -257,6 +261,7 @@ script:
           airco_curr_fan: "{{ state_attr(airco_entity, 'fan_mode') | default('', true) }}"
           tado_secondary_safe: "{{ tado_secondary_entity | default('', true) | trim }}"
           has_secondary_tado: "{{ (tado_secondary_safe != '') and (tado_secondary_safe != tado_primary_entity) }}"
+          notify_enabled: "{{ notify_on_failure | default(true) | bool(true) }}"
           can_use_airco: >-
             {{ airco_healthy and (airco_state == 'heat' or quota_remaining >= 10) }}
           use_airco: >-
@@ -378,6 +383,17 @@ script:
                               entity_id: "{{ tado_primary_entity }}"
                             data:
                               temperature: "{{ target_c }}"
+                          - wait_template: "{{ states(tado_primary_entity) == 'heat' }}"
+                            timeout: "00:00:10"
+                            continue_on_timeout: true
+                          - if:
+                              - condition: template
+                                value_template: "{{ not wait.completed }}"
+                            then:
+                              - action: script.emhass_push_alert
+                                data:
+                                  title: "Room Heating: Tado Start Failed"
+                                  message: "{{ room_key }} ({{ tado_primary_entity }}) failed to enter heat mode during Daikin failure fallback."
                         else:
                           - action: script.emhass_push_alert
                             data:
@@ -440,7 +456,7 @@ script:
             sequence:
               - if:
                   - condition: template
-                    value_template: "{{ airco_forced_fallback_reason | trim == 'quota_low' and states(tado_primary_entity) != 'heat' }}"
+                    value_template: "{{ notify_enabled and airco_forced_fallback_reason | trim == 'quota_low' and states(tado_primary_entity) != 'heat' }}"
                 then:
                   - action: script.emhass_push_alert
                     data:
@@ -450,10 +466,14 @@ script:
                   - condition: template
                     value_template: "{{ states(tado_primary_entity) in ['unavailable', 'unknown'] }}"
                 then:
-                  - action: script.emhass_push_alert
-                    data:
-                      title: "Room Heating: Tado Unavailable"
-                      message: "{{ room_key }} needs Gas CV fallback but {{ tado_primary_entity }} is {{ states(tado_primary_entity) }}."
+                  - if:
+                      - condition: template
+                        value_template: "{{ notify_enabled }}"
+                    then:
+                      - action: script.emhass_push_alert
+                        data:
+                          title: "Room Heating: Tado Unavailable"
+                          message: "{{ room_key }} needs Gas CV fallback but {{ tado_primary_entity }} is {{ states(tado_primary_entity) }}."
                 else:
                   - if:
                       - condition: template
@@ -470,7 +490,7 @@ script:
                         continue_on_timeout: true
                       - if:
                           - condition: template
-                            value_template: "{{ not wait.completed }}"
+                            value_template: "{{ notify_enabled and not wait.completed }}"
                         then:
                           - action: script.emhass_push_alert
                             data:
@@ -582,6 +602,7 @@ automation:
           - unavailable
       - trigger: state
         entity_id: __KIDS_ROOM_TADO_CLIMATE__
+        id: tado_watch
         for:
           seconds: 30
         not_from:
@@ -601,6 +622,7 @@ automation:
           {% set presence_ok = (not follow)
              or is_state('input_boolean.guest_or_babysitter_home', 'on')
              or is_state('__HOUSEHOLD_PRESENCE_SENSOR__', 'on') %}
+          {% set sched_on = is_state('schedule.kids_room_heating', 'on') %}
           {% set raw_q = states('__AIRCO_RATELIMIT_REMAINING_SENSOR__') %}
           {% set quota = raw_q | float | int if (raw_q | is_number) else 100 %}
           {% set gas_routed = (heat_source == 'Gas Only')
@@ -611,11 +633,18 @@ automation:
              or (heat_source == 'Airco Only'
                  and (not is_state('binary_sensor.kids_room_airco_healthy', 'on')
                       or quota < 10)) %}
-          {{ trigger.id != 'gas_reconcile'
-             or (is_state('schedule.kids_room_heating', 'on')
+          {% set reconcile_ok = trigger.id != 'gas_reconcile'
+             or (sched_on
                  and presence_ok
                  and gas_routed
-                 and not is_state('climate.__KIDS_ROOM_AIRCO_SLUG__', 'heat')) }}
+                 and not is_state('climate.__KIDS_ROOM_AIRCO_SLUG__', 'heat')) %}
+          {% set tado_watch_ok = trigger.id != 'tado_watch'
+             or gas_routed
+             or (not sched_on)
+             or (not presence_ok)
+             or (heat_source == 'Off')
+             or is_state('climate.__KIDS_ROOM_AIRCO_SLUG__', 'heat') %}
+          {{ reconcile_ok and tado_watch_ok }}
     actions:
       - if:
           - condition: template
@@ -642,6 +671,7 @@ automation:
                  and is_state('schedule.kids_room_heating', 'on')
                  and presence_ok
                  and t < 18.0
+                 and states('climate.__KIDS_ROOM_AIRCO_SLUG__') not in ['cool', 'dry']
                  and states('input_select.kids_room_heat_source') in ['Auto (Cheapest)', 'Airco Only'] }}
         then:
           - action: script.emhass_push_alert
@@ -655,6 +685,7 @@ automation:
           airco_healthy_entity: binary_sensor.kids_room_airco_healthy
           tado_primary_entity: __KIDS_ROOM_TADO_CLIMATE__
           tado_secondary_entity: __KIDS_ROOM_TADO_SECONDARY_CLIMATE__
+          notify_on_failure: "{{ trigger.id != 'gas_reconcile' }}"
 
   - id: guest_room_smart_heating_control
     alias: "Room Heating: Guest Room Control"
@@ -731,6 +762,7 @@ automation:
           - unavailable
       - trigger: state
         entity_id: __GUEST_ROOM_TADO_CLIMATE__
+        id: tado_watch
         for:
           seconds: 30
         not_from:
@@ -750,6 +782,7 @@ automation:
           {% set presence_ok = (not follow)
              or is_state('input_boolean.guest_or_babysitter_home', 'on')
              or is_state('__HOUSEHOLD_PRESENCE_SENSOR__', 'on') %}
+          {% set sched_on = is_state('schedule.guest_room_heating', 'on') %}
           {% set raw_q = states('__AIRCO_RATELIMIT_REMAINING_SENSOR__') %}
           {% set quota = raw_q | float | int if (raw_q | is_number) else 100 %}
           {% set gas_routed = (heat_source == 'Gas Only')
@@ -760,11 +793,18 @@ automation:
              or (heat_source == 'Airco Only'
                  and (not is_state('binary_sensor.guest_room_airco_healthy', 'on')
                       or quota < 10)) %}
-          {{ trigger.id != 'gas_reconcile'
-             or (is_state('schedule.guest_room_heating', 'on')
+          {% set reconcile_ok = trigger.id != 'gas_reconcile'
+             or (sched_on
                  and presence_ok
                  and gas_routed
-                 and not is_state('climate.__GUEST_ROOM_AIRCO_SLUG__', 'heat')) }}
+                 and not is_state('climate.__GUEST_ROOM_AIRCO_SLUG__', 'heat')) %}
+          {% set tado_watch_ok = trigger.id != 'tado_watch'
+             or gas_routed
+             or (not sched_on)
+             or (not presence_ok)
+             or (heat_source == 'Off')
+             or is_state('climate.__GUEST_ROOM_AIRCO_SLUG__', 'heat') %}
+          {{ reconcile_ok and tado_watch_ok }}
     actions:
       - if:
           - condition: template
@@ -791,6 +831,7 @@ automation:
                  and is_state('schedule.guest_room_heating', 'on')
                  and presence_ok
                  and t < 18.0
+                 and states('climate.__GUEST_ROOM_AIRCO_SLUG__') not in ['cool', 'dry']
                  and states('input_select.guest_room_heat_source') in ['Auto (Cheapest)', 'Airco Only'] }}
         then:
           - action: script.emhass_push_alert
@@ -804,6 +845,7 @@ automation:
           airco_healthy_entity: binary_sensor.guest_room_airco_healthy
           tado_primary_entity: __GUEST_ROOM_TADO_CLIMATE__
           tado_secondary_entity: ""
+          notify_on_failure: "{{ trigger.id != 'gas_reconcile' }}"
 
   # Read-only comfort watchdog (0 Onecta API calls). Note: if HA restarts while already drifted,
   # fires on the next False -> True transition (accepted Phase 1 behavior).

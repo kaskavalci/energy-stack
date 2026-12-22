@@ -158,11 +158,27 @@ class RoomHeatingControlTests(unittest.TestCase):
     def test_route2_start_failure_fallback_continues_on_error_and_alerts_when_tado_unavailable(self) -> None:
         choose = load_package()["script"]["room_heating_apply"]["sequence"][2]["choose"]
         tado_if = choose[1]["sequence"][1]["then"][2]["then"][1]
-        for step in tado_if["then"]:
+        for step in tado_if["then"][:2]:
             self.assertTrue(step.get("continue_on_error"), f"{step['action']} must set continue_on_error: true")
+        self.assertIn("wait_template", tado_if["then"][2])
+        self.assertIn("Room Heating: Tado Start Failed", str(tado_if["then"][3]))
         self.assertIn("else", tado_if)
         self.assertEqual(tado_if["else"][0]["action"], "script.emhass_push_alert")
         self.assertEqual(tado_if["else"][0]["data"]["title"], "Room Heating: Tado Unavailable")
+
+    def test_tado_watch_guard_and_reconcile_alert_suppression_and_cooling_alert_guard(self) -> None:
+        autos = {a["id"]: a for a in load_package()["automation"]}
+        for aid, slug in (
+            ("kids_room_smart_heating_control", "__KIDS_ROOM_AIRCO_SLUG__"),
+            ("guest_room_smart_heating_control", "__GUEST_ROOM_AIRCO_SLUG__"),
+        ):
+            cond = autos[aid]["conditions"][1]["value_template"]
+            self.assertIn("tado_watch_ok", cond)
+            self.assertIn(f"is_state('climate.{slug}', 'heat')", cond)
+            alert_cond = autos[aid]["actions"][2]["if"][0]["value_template"]
+            self.assertIn(f"states('climate.{slug}') not in ['cool', 'dry']", alert_cond)
+            apply_data = autos[aid]["actions"][3]["data"]
+            self.assertEqual(apply_data["notify_on_failure"], "{{ trigger.id != 'gas_reconcile' }}")
 
 
 if __name__ == "__main__":
