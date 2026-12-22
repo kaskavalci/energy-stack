@@ -220,10 +220,10 @@ script:
         default: ""
         selector:
           text:
-      notify_on_failure:
-        default: true
+      trigger_id:
+        default: ""
         selector:
-          boolean:
+          text:
     sequence:
       - variables:
           smart_on: "{{ is_state('input_boolean.' ~ room_key ~ '_smart_heating', 'on') }}"
@@ -261,7 +261,7 @@ script:
           airco_curr_fan: "{{ state_attr(airco_entity, 'fan_mode') | default('', true) }}"
           tado_secondary_safe: "{{ tado_secondary_entity | default('', true) | trim }}"
           has_secondary_tado: "{{ (tado_secondary_safe != '') and (tado_secondary_safe != tado_primary_entity) }}"
-          notify_enabled: "{{ notify_on_failure | default(true) | bool(true) }}"
+          notify_enabled: "{{ trigger_id | default('') != 'gas_reconcile' }}"
           can_use_airco: >-
             {{ airco_healthy and (airco_state == 'heat' or quota_remaining >= 10) }}
           use_airco: >-
@@ -284,7 +284,13 @@ script:
             {% endif %}
 
       - condition: template
-        value_template: "{{ smart_on }}"
+        # Check current routing after the queue delay. Ignore only the heat
+        # report from Tado fallback while Daikin is still waiting to start.
+        value_template: >-
+          {{ smart_on and not (
+               trigger_id | default('') == 'tado_watch'
+               and use_airco and airco_state != 'heat'
+               and is_state(tado_primary_entity, 'heat')) }}
 
       - choose:
           # Route 1: Not Heating (schedule off, away, heat_source == Off, or summer_block_heat)
@@ -399,7 +405,7 @@ script:
                             data:
                               title: "Room Heating: Tado Unavailable"
                               message: "{{ room_key }} needs Gas CV fallback after Daikin start failure but {{ tado_primary_entity }} is {{ states(tado_primary_entity) }}."
-                      - stop: "Daikin start failed; Gas CV fallback activated"
+                      - stop: "Daikin start failed; Gas CV fallback attempted"
                   - delay:
                       seconds: 3
               - if:
@@ -508,7 +514,7 @@ script:
                           temperature: "{{ target_c }}"
               - if:
                   - condition: template
-                    value_template: "{{ airco_state == 'heat' }}"
+                    value_template: "{{ is_state(airco_entity, 'heat') and is_state(tado_primary_entity, 'heat') }}"
                 then:
                   - action: climate.turn_off
                     continue_on_error: true
@@ -600,6 +606,13 @@ automation:
         not_from:
           - unknown
           - unavailable
+      # A late cloud update can arrive after the Tado watcher has fired.
+      - trigger: state
+        entity_id: climate.__KIDS_ROOM_AIRCO_SLUG__
+        to: "heat"
+        for:
+          seconds: 30
+        id: daikin_heat
       - trigger: state
         entity_id: __KIDS_ROOM_TADO_CLIMATE__
         id: tado_watch
@@ -638,13 +651,8 @@ automation:
                  and presence_ok
                  and gas_routed
                  and not is_state('climate.__KIDS_ROOM_AIRCO_SLUG__', 'heat')) %}
-          {% set tado_watch_ok = trigger.id != 'tado_watch'
-             or gas_routed
-             or (not sched_on)
-             or (not presence_ok)
-             or (heat_source == 'Off')
-             or is_state('climate.__KIDS_ROOM_AIRCO_SLUG__', 'heat') %}
-          {{ reconcile_ok and tado_watch_ok }}
+          {{ reconcile_ok and (trigger.id != 'daikin_heat'
+             or is_state('__KIDS_ROOM_TADO_CLIMATE__', 'heat')) }}
     actions:
       - if:
           - condition: template
@@ -685,7 +693,7 @@ automation:
           airco_healthy_entity: binary_sensor.kids_room_airco_healthy
           tado_primary_entity: __KIDS_ROOM_TADO_CLIMATE__
           tado_secondary_entity: __KIDS_ROOM_TADO_SECONDARY_CLIMATE__
-          notify_on_failure: "{{ trigger.id != 'gas_reconcile' }}"
+          trigger_id: "{{ trigger.id }}"
 
   - id: guest_room_smart_heating_control
     alias: "Room Heating: Guest Room Control"
@@ -760,6 +768,13 @@ automation:
         not_from:
           - unknown
           - unavailable
+      # A late cloud update can arrive after the Tado watcher has fired.
+      - trigger: state
+        entity_id: climate.__GUEST_ROOM_AIRCO_SLUG__
+        to: "heat"
+        for:
+          seconds: 30
+        id: daikin_heat
       - trigger: state
         entity_id: __GUEST_ROOM_TADO_CLIMATE__
         id: tado_watch
@@ -798,13 +813,8 @@ automation:
                  and presence_ok
                  and gas_routed
                  and not is_state('climate.__GUEST_ROOM_AIRCO_SLUG__', 'heat')) %}
-          {% set tado_watch_ok = trigger.id != 'tado_watch'
-             or gas_routed
-             or (not sched_on)
-             or (not presence_ok)
-             or (heat_source == 'Off')
-             or is_state('climate.__GUEST_ROOM_AIRCO_SLUG__', 'heat') %}
-          {{ reconcile_ok and tado_watch_ok }}
+          {{ reconcile_ok and (trigger.id != 'daikin_heat'
+             or is_state('__GUEST_ROOM_TADO_CLIMATE__', 'heat')) }}
     actions:
       - if:
           - condition: template
@@ -845,7 +855,7 @@ automation:
           airco_healthy_entity: binary_sensor.guest_room_airco_healthy
           tado_primary_entity: __GUEST_ROOM_TADO_CLIMATE__
           tado_secondary_entity: ""
-          notify_on_failure: "{{ trigger.id != 'gas_reconcile' }}"
+          trigger_id: "{{ trigger.id }}"
 
   # Read-only comfort watchdog (0 Onecta API calls). Note: if HA restarts while already drifted,
   # fires on the next False -> True transition (accepted Phase 1 behavior).

@@ -1,5 +1,10 @@
 # Active Context
 
+## Room heating review (2026-12-22)
+
+- Gas handover keeps Daikin on until Tado reports heat. Both rooms check for a delayed Daikin start after 30 seconds. The queued script checks the current route before it ignores a Tado heat report.
+- Local verification passed 199 script tests and nine Jinja cases. 13 tests skipped. No live deployment.
+
 ## EMHASS v0.20.0 upgrade — repo-ready, pending operator secret update & deploy (2026-12-13)
 
 - Audited all releases in `(v0.18.7, v0.20.0]` (`v0.18.8`, `v0.18.9`, `v0.18.10`, `v0.18.11`, `v0.19.0`, `v0.20.0`):

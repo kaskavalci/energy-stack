@@ -110,6 +110,7 @@ class RoomHeatingControlTests(unittest.TestCase):
         tado_idx = gas_branch.index("action: climate.set_hvac_mode")
         daikin_off_idx = gas_branch.index("action: climate.turn_off")
         self.assertLess(tado_idx, daikin_off_idx)
+        self.assertIn("is_state(airco_entity, 'heat') and is_state(tado_primary_entity, 'heat')", gas_branch)
         self.assertIn("continue_on_error: true", gas_branch)
         self.assertIn("wait_template:", gas_branch)
         self.assertIn("Daikin Turn-Off Failed", gas_branch)
@@ -166,19 +167,31 @@ class RoomHeatingControlTests(unittest.TestCase):
         self.assertEqual(tado_if["else"][0]["action"], "script.emhass_push_alert")
         self.assertEqual(tado_if["else"][0]["data"]["title"], "Room Heating: Tado Unavailable")
 
-    def test_tado_watch_guard_and_reconcile_alert_suppression_and_cooling_alert_guard(self) -> None:
+    def test_watch_suppresses_only_pending_airco_start_with_tado_heating(self) -> None:
+        sequence = load_package()["script"]["room_heating_apply"]["sequence"]
+        guard = sequence[1]["value_template"]
+        self.assertIn("== 'tado_watch'", guard)
+        self.assertIn("and use_airco and airco_state != 'heat'", guard)
+        self.assertIn("and is_state(tado_primary_entity, 'heat')", guard)
+        self.assertIn("!= 'gas_reconcile'", sequence[0]["variables"]["notify_enabled"])
+
+    def test_late_daikin_start_and_cooling_alert_guard(self) -> None:
         autos = {a["id"]: a for a in load_package()["automation"]}
         for aid, slug in (
             ("kids_room_smart_heating_control", "__KIDS_ROOM_AIRCO_SLUG__"),
             ("guest_room_smart_heating_control", "__GUEST_ROOM_AIRCO_SLUG__"),
         ):
             cond = autos[aid]["conditions"][1]["value_template"]
-            self.assertIn("tado_watch_ok", cond)
-            self.assertIn(f"is_state('climate.{slug}', 'heat')", cond)
+            triggers = {t.get("id"): t for t in autos[aid]["triggers"]}
+            late = triggers["daikin_heat"]
+            self.assertEqual(late["entity_id"], f"climate.{slug}")
+            self.assertEqual(late["to"], "heat")
+            self.assertIn("trigger.id != 'daikin_heat'", cond)
+            self.assertIn(f"is_state('{triggers['tado_watch']['entity_id']}', 'heat')", cond)
             alert_cond = autos[aid]["actions"][2]["if"][0]["value_template"]
             self.assertIn(f"states('climate.{slug}') not in ['cool', 'dry']", alert_cond)
             apply_data = autos[aid]["actions"][3]["data"]
-            self.assertEqual(apply_data["notify_on_failure"], "{{ trigger.id != 'gas_reconcile' }}")
+            self.assertEqual(apply_data["trigger_id"], "{{ trigger.id }}")
 
 
 if __name__ == "__main__":
