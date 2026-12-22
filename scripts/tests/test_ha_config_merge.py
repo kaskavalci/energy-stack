@@ -58,6 +58,10 @@ class TestHaConfigMerge(unittest.TestCase):
             "reterminal_sigen_diagnostics: !include ha_sigen_diagnostics.yaml",
             out,
         )
+        self.assertIn(
+            "reterminal_room_heating: !include ha_room_heating.yaml",
+            out,
+        )
         self.assertIn("filename: dashboards/sigen_diagnostics.yaml", out)
         self.assertIn("filename: dashboards/emhass_trading.yaml", out)
         self.assertIn("other-dashboard:", out)

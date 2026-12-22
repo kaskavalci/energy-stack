@@ -58,6 +58,7 @@ ENERGY_STACK_MANIFEST = DeployManifest(
         "reterminal_emhass_helpers": "!include ha_emhass_helpers.yaml",
         "reterminal_sigen_ems": "!include ha_sigen_ems.yaml",
         "reterminal_sigen_diagnostics": "!include ha_sigen_diagnostics.yaml",
+        "reterminal_room_heating": "!include ha_room_heating.yaml",
     },
     lovelace_dashboards={
         "emhass-trading": {
