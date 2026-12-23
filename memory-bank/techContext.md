@@ -43,8 +43,12 @@ WUD uses `docker.io/getwud/wud:8.3.0@sha256:1cf5ecfdbd2389847427fd9685c4fd337ee8
   Compose). Before bumping, run
   `scripts/verify-emhass-load-gap-contract.sh '<version@sha256:digest>'` and
   record evidence under `docs/verification/emhass/`.
-- Energy-host pins (2026-10-25): `emhass:v0.18.7`,
-  `sigenergy2mqtt:2026.8.8`, `mosquitto:2.1.2-alpine`, `mqtt4dsmr:v0.9.8`.
+- Energy-host pins (2026-12-22): `emhass:v0.21.0`,
+  `sigenergy2mqtt:2026.12.12`, `mosquitto:2.1.4-alpine`, `mqtt4dsmr:v0.9.8`.
+  EMHASS persists `/data` in the `emhass-data` Docker volume (`data_signing.key`,
+  `params.json`, `opt_res_latest.csv`, signed weather/model pickles) and
+  enforces Bearer auth (`emhass_api_token` in `emhass/secrets_emhass.yaml`,
+  `emhass_api_auth_header` in HA `secrets.yaml`).
   WUD `wud.tag.include` filters prerelease/dev tags. Upgrade loop: WUD notify →
   changelog → (EMHASS probe) → bump version → deploy.
 - Weather retry → `clear_weather_cache_files()` before `weather-forecast-cache`
@@ -112,9 +116,9 @@ Never commit `config/site.env`, `config/wud.env`, `emhass/secrets_emhass.yaml`, 
 
 HA packages are rendered from `config/site.env` at deploy (`scripts/render-ha-packages.sh`).
 
-**Home Assistant `${HA_CONFIG_DIR}/secrets.yaml` (one-time on HA host):** `emhass_publish_url` — REST URL for `rest_command.emhass_publish_data` in `ha_emhass.yaml` (`http://<energy-host>:5000/action/publish-data`). Not in this repo; `deploy-home-assistant.sh` greps live HA secrets before deploy. Energy host IP comes from `ENERGY_REMOTE_HOST` / `emhass_publish_url` in HA secrets.
+**Home Assistant `${HA_CONFIG_DIR}/secrets.yaml` (one-time on HA host):** `emhass_publish_url` (`http://<energy-host>:5000/action/publish-data`) and `emhass_api_auth_header` (`"Bearer <token>"` matching `emhass_api_token` in `emhass/secrets_emhass.yaml`) for `rest_command.emhass_publish_data` in `ha_emhass.yaml`. Not in this repo; `deploy-home-assistant.sh` greps live HA secrets for both keys before deploy. Energy host IP comes from `ENERGY_REMOTE_HOST` / `emhass_publish_url` in HA secrets.
 
-**Energy host `emhass/secrets_emhass.yaml`:** `hass_url` + `long_lived_token` for cron/monitor → HA API (separate from HA `secrets.yaml`). After Odroid cutover: `hass_url: http://192.168.0.75:8123`.
+**Energy host `emhass/secrets_emhass.yaml`:** `hass_url`, `long_lived_token` (for cron/monitor/EMHASS → HA API), and `emhass_api_token` (for EMHASS API Bearer auth, shared by `emhass`, `emhass-cron`, and `energy-monitor`). After Odroid cutover: `hass_url: http://192.168.0.75:8123`.
 
 ## Anti-patterns
 

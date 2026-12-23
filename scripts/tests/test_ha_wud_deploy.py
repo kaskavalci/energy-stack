@@ -7,9 +7,12 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from ruamel.yaml import YAML
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +30,11 @@ class HaWudDeployTests(unittest.TestCase):
         validator_exit: int = 0,
         upload_failure: str | None = None,
         remote_shell: str = "/bin/sh",
+        ha_secrets: str = (
+            "emhass_publish_url: http://energy.test:5000/action/publish-data\n"
+            'emhass_api_auth_header: "Bearer test-emhass-token-123456"\n'
+        ),
+        home_presence_dashboard: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], Path, list[str], Path, Path]:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -63,6 +71,10 @@ class HaWudDeployTests(unittest.TestCase):
         deploy_path.chmod(0o755)
         shutil.copy2(REPO_ROOT / "scripts" / "lib" / "source-site-env.sh", root / "scripts" / "lib")
         shutil.copy2(
+            REPO_ROOT / "scripts" / "lib" / "ha_dashboard_view_merge.py",
+            root / "scripts" / "lib",
+        )
+        shutil.copy2(
             REPO_ROOT / "home-assistant" / "docker-compose.yml",
             root / "home-assistant" / "docker-compose.yml",
         )
@@ -83,14 +95,22 @@ class HaWudDeployTests(unittest.TestCase):
         )
         (root / "config" / "wud.env").write_text(WUD_ENV, encoding="utf-8")
         (ha_config_dir / "secrets.yaml").write_text(
-            "emhass_publish_url: http://energy.test:5000/action/publish-data\n",
+            ha_secrets,
             encoding="utf-8",
         )
         (ha_config_dir / "configuration.yaml").write_text(
             "homeassistant:\n  name: Test Home\n",
             encoding="utf-8",
         )
+        if home_presence_dashboard is not None:
+            (ha_config_dir / "dashboards" / "home_presence.yaml").write_text(
+                home_presence_dashboard,
+                encoding="utf-8",
+            )
         compose_path.write_text("services:\n  previous-service:\n    image: old:test\n", encoding="utf-8")
+        view_src = shlex.quote(
+            str(REPO_ROOT / "home-assistant" / "dashboards" / "room_heating_view.yaml")
+        )
         (root / "scripts" / "render-ha-packages.sh").write_text(
             "#!/bin/sh\n"
             "mkdir -p \"$PWD/.rendered/home-assistant/dashboards\"\n"
@@ -101,15 +121,20 @@ class HaWudDeployTests(unittest.TestCase):
             "touch \"$PWD/.rendered/home-assistant/ha_emhass_helpers.yaml\"\n"
             "touch \"$PWD/.rendered/home-assistant/ha_sigen_ems.yaml\"\n"
             "touch \"$PWD/.rendered/home-assistant/ha_sigen_diagnostics.yaml\"\n"
+            "touch \"$PWD/.rendered/home-assistant/ha_room_heating.yaml\"\n"
             "touch \"$PWD/.rendered/home-assistant/dashboards/emhass_trading.yaml\"\n"
-            "touch \"$PWD/.rendered/home-assistant/dashboards/sigen_diagnostics.yaml\"\n",
+            "touch \"$PWD/.rendered/home-assistant/dashboards/sigen_diagnostics.yaml\"\n"
+            f"cp {view_src} \"$PWD/.rendered/home-assistant/dashboards/room_heating_view.yaml\"\n",
             encoding="utf-8",
         )
         (root / "scripts" / "install-ha-apexcharts.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (root / ".venv" / "bin" / "python").write_text(
             "#!/bin/sh\n"
             "if [ \"$1\" = \"-c\" ]; then exit 0; fi\n"
-            "case \"$1\" in *validate_wud_env.py) exec python3 \"$@\" ;; esac\n"
+            "case \"$1\" in\n"
+            "  *validate_wud_env.py) exec python3 \"$@\" ;;\n"
+            f"  *ha_dashboard_view_merge.py) exec {shlex.quote(sys.executable)} \"$@\" ;;\n"
+            "esac\n"
             "while [ \"$#\" -gt 0 ]; do\n"
             "  if [ \"$1\" = \"--out\" ]; then touch \"$2\"; exit 0; fi\n"
             "  shift\n"
@@ -423,6 +448,40 @@ class HaWudDeployTests(unittest.TestCase):
             self.compose_calls(log),
             [["compose", "-f", str(compose_path), "--env-file", str(env_path), "restart", "homeassistant"]],
         )
+
+    def test_normal_deploy_aborts_when_emhass_api_auth_header_missing(self) -> None:
+        result, log, _, _, _ = self.run_deploy(
+            ha_secrets="emhass_publish_url: http://energy.test:5000/action/publish-data\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("emhass_api_auth_header", result.stderr)
+        self.assertEqual(self.compose_calls(log), [])
+
+    def test_full_deploy_upserts_heating_view_into_existing_home_presence_dashboard(self) -> None:
+        original_dashboard = (
+            "title: Presence & Heating\n"
+            "views:\n"
+            "  - title: Presence\n"
+            "    path: presence\n"
+            "    icon: mdi:home-account\n"
+            "    cards:\n"
+            "      - type: tile\n"
+            "        entity: binary_sensor.anyone_effectively_home\n"
+        )
+        result, _, _, compose_path, _ = self.run_deploy(
+            home_presence_dashboard=original_dashboard
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ha_config_dir = compose_path.parent.parent / "config data"
+        backups = list((ha_config_dir / "backups").glob("energy-stack-*/home_presence.yaml"))
+        self.assertEqual(len(backups), 1, "deploy must back up existing home_presence.yaml")
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), original_dashboard)
+
+        merged_text = (ha_config_dir / "dashboards" / "home_presence.yaml").read_text(
+            encoding="utf-8"
+        )
+        parsed = YAML(typ="safe").load(merged_text)
+        self.assertEqual([v["path"] for v in parsed["views"]], ["presence", "heating"])
 
 
 if __name__ == "__main__":

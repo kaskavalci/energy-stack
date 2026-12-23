@@ -3,4 +3,4 @@
 5 5 * * * python3 /app/fetch_prices_emhass.py --action refresh-weather
 
 # Policy A MPC: HA prices -> Open-Meteo cache -> naive-mpc-optim -> publish-data
-*/30 * * * * python3 /app/fetch_prices_emhass.py --action mpc
+*/15 * * * * python3 /app/fetch_prices_emhass.py --action mpc

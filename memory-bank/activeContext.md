@@ -1,5 +1,53 @@
 # Active Context
 
+## EMHASS v0.21.0 & Daikin Room Heating — DEPLOYED & LIVE-VERIFIED (2026-12-23)
+
+- **EMHASS upgraded `v0.18.7` → `v0.20.0` → `v0.21.0` and deployed live:**
+  - Generated one shared random `emhass_api_token` (`len=43`, `0600`) across local/energy-host `emhass/secrets_emhass.yaml` and live HA `secrets.yaml` (`emhass_api_auth_header`), verified matching SHA-256 prefix without printing values.
+  - Backups (`0600`): local `memory-bank/notebook/secrets_emhass.yaml.bak-20261222-200037`, energy host `emhass/secrets_emhass.yaml.bak-20261222-200037`, HA `${HA_CONFIG_DIR}/backups/secrets.yaml.bak-20261222-200037`.
+  - `v0.21.0` changelog audited (ML refit notice N/A for `naive` + `open-meteo`); `linux/arm64` contract probe passed (`30m/32` and `15m/48` + healthcheck), **397/397** unit tests passed (`docs/verification/emhass/v0.21.0-load-gap-contract.md`).
+  - Live energy host: `emhass:v0.21.0` `running | healthy` (`/data` volume mounted, Bearer auth enforced), `emhass-cron` & `energy-monitor` running, overnight MPC healthy (`Optimal`, `emhass_mpc_fresh=on` at `2026-12-23 07:45:48`).
+- **Daikin room heating deployed & live-verified (`feature/daikin-room-heating`, commit `4b0637c`):**
+  - Updated gitignored `config/site.env` with verified Daikin/Tado entity IDs; created UI Storage schedules `schedule.kids_room_heating` (`00:00–06:00` + `19:00–24:00` Mon–Sun) and `schedule.guest_room_heating` (`00:00–06:00` + `22:00–24:00` Mon–Sun).
+  - `./scripts/render-ha-packages.sh` and `./scripts/deploy-home-assistant.sh` passed (`check_config` exit 0, clean restart).
+  - HA backup: `${HA_CONFIG_DIR}/backups/energy-stack-20261222-204819/` (`configuration.yaml` + `home_presence.yaml`).
+  - `home-presence` dashboard verified views: `['presence', 'heating']` (no custom YAML tags on live file).
+  - `rest_command.emhass_publish_data` verified OK with `v0.21.0` Bearer auth header.
+  - Both rooms' Tado schedules disabled in Tado app; both rooms set to `smart_heating: on`, `heat_source: Auto (Cheapest)`, `airco_offset: 0.0 °C` (Daikin setpoint `18 °C` — overnight sweet spot).
+- **Live acceptance checks (2026-12-22 / 2026-12-23):**
+  - **First night (`23:00 → 07:46 CET`):** clean automatic `06:00` shutoffs (`06:00:00` Kids, `06:00:01` Guest), both Tado zones stayed `off`, zero watchdog alerts, Onecta quota reset `138 → 199` (`184` at `07:46`).
+    - Kids Room (`0.7 kWh` since midnight): Aranet4 `18.3 → 19.7 → 18.4 °C`, Tado wall `16.2–16.8 °C`.
+    - Guest Room (`0.3 kWh` since midnight + `0.2` pre-midnight): Tado TRV `20.8 → 17.4 °C`.
+    - Overnight P1 gas delta (`23:00–07:45`): `0.446 m³` (`0.427 m³` since midnight).
+  - **Cold-start overshoot lesson:** setting `airco_offset: 2.5 °C` (`tgt=20/21 °C` when `cur=20/22 °C`) triggered a real multi-split heating burst (house load jumped `+300–500 W`, Kids Aranet4 `+0.8 °C` in 5 min, Daikin ceiling climbed to `23–24 °C`). Dropping both offsets to `0.0 °C` (`tgt=18 °C`) kept sleeping temps steady on ~`100 W` avg in Kids Room; lowered `offset_c` unavailable fallback in `ha_room_heating.yaml` from `2.5` to `1.0 °C`.
+  - **Dual HomeKit Tado mirror test (Kids Room):** wall thermostat (`ST01`) → `heat 20 °C` **mirrored to TRV (`SRT01`) at `t=45 s`** (`heat 20 °C`, `action=heating`); reverse (TRV → wall) did not mirror within 35 s. Confirms `ST01` is the true primary zone controller — **no YAML changes needed** for Gas fallback routes.
+  - **`Return Home` test:** `climate.living_room_cloud` `preset_mode: home` left Kids Room HomeKit Tado at `heat (20.0 °C)` for the full 35 s poll with no revert.
+  - **Tado overlay result:** both Guest Room and Kids Room confirmed **60-min `TIMER`** overlay in Tado app (handled automatically by `tado_watch` + 20-min `gas_reconcile`).
+  - **`Gas Only` ↔ `Auto (Cheapest)` handover test (Guest Room):** `Auto` (`daikin=heat/18/quiet`, `tado=off`) → `Gas Only` (`tado=heat/18`, `daikin=off`) → `Auto` (`daikin=heat/18/quiet`, `tado=off`) → schedule restored (`both off`); Kids Room restored `smart_heating=on`, all `off`.
+- **Follow-up (optional, 5–7 nights monitoring):** monitor Kids Room wall temp vs Aranet4 (`16.2` vs `18.4 °C`, Tado wall reads ~`2 °C` cold), `ratelimit_remaining_day` (`> 80`/day), and overnight P1 gas. Note: `airco_offset` can stay `0.0 °C` (`tgt=18 °C`) for sleep.
+- No secrets or device serials committed.
+
+## Room heating review (2026-12-22)
+
+- Gas handover keeps Daikin on until Tado reports heat. Both rooms check for a delayed Daikin start after 30 seconds. The queued script checks the current route before it ignores a Tado heat report.
+- Local verification passed 199 script tests and nine Jinja cases. 13 tests skipped. No live deployment.
+
+## EMHASS v0.20.0 upgrade — repo-ready, pending operator secret update & deploy (2026-12-13)
+
+- Audited all releases in `(v0.18.7, v0.20.0]` (`v0.18.8`, `v0.18.9`, `v0.18.10`, `v0.18.11`, `v0.19.0`, `v0.20.0`):
+  - `v0.18.10`+ enforces Bearer token auth on all EMHASS routes except `/healthz`, `/login`, `/logout`, `/participant/v1/`.
+  - `v0.20.0` moves generated state (`params.json`, `injection_dict.json`) to private `/data/`, signs `.pkl` files with HMAC-SHA256 (`data_signing.key`), and adds `Host`/`Origin`/CSP guards + `PARAM_BOUNDS`.
+- Changes implemented in repo:
+  - `docker-compose.yml`: bumped `emhass` pin from `v0.18.7` to `v0.20.0`, added `emhass-data:/data` persistent volume (preserving `/data/data_*_forecast.csv` bind mounts), and updated healthcheck from `/` to `/login`.
+  - `emhass-cron/fetch_prices_emhass.py`: added `read_secrets_snapshot()` (single-read during MPC) / `read_emhass_api_token()` (with `EMHASS_API_TOKEN` fallback) and `Authorization: Bearer` header support across `call_emhass_action()`, `ensure_weather_forecast_cache()`, `run_mpc_chain()`, `trigger_dayahead_optim()`, and `main()`.
+  - `monitor/health_notify.py`: added `load_emhass_api_token()` and updated `check_emhass_http()` to authenticate `GET /` with Bearer token (or probe `/login` when unconfigured).
+  - `home-assistant/ha_emhass.yaml` & `scripts/deploy-home-assistant.sh`: added `authorization: !secret emhass_api_auth_header` to `rest_command.emhass_publish_data` and preflighted `emhass_api_auth_header` in HA `secrets.yaml`.
+  - Documented token config in `emhass/secrets_emhass.yaml.example`, `docs/ha-secrets.example.yaml`, `docs/SETUP.md`, `README.md`, `emhass/README.md`, and recorded verification in `docs/verification/emhass/v0.20.0-load-gap-contract.md`.
+- Verification passed:
+  - `./scripts/verify-emhass-load-gap-contract.sh 'ghcr.io/davidusb-geek/emhass:v0.20.0@sha256:48ad791a2101a0a916e145e6182fb4fbdede93edb0fce06df4305c3ea8cc60d2'` (`EMHASS_LOAD_GAP_CONTRACT_OK` 30m/15m + `EMHASS_HEALTHCHECK_CONTRACT_OK`).
+  - Unit tests: `emhass-cron/tests` 139/139, `scripts/tests` 182/182, `monitor/tests` 40/40, `lib/tests` 6/6.
+- **Before deploying:** operator must generate a random `emhass_api_token` (>=16 chars) in gitignored `emhass/secrets_emhass.yaml` and add matching `emhass_api_auth_header: "Bearer <token>"` to live HA `${HA_CONFIG_DIR}/secrets.yaml`.
+
 ## EMHASS discharge self-consumption split & zero export haircut — DEPLOYED & VERIFIED (2026-11-21)
 
 - Split positive discharge handling in `home-assistant/ha_sigen_ems.yaml` (`script.sigen_apply_emhass_plan`) using `sensor.p_grid_forecast`:

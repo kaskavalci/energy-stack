@@ -65,9 +65,10 @@ Add to Home Assistant `${HA_CONFIG_DIR}/secrets.yaml` (one-time):
 
 ```yaml
 emhass_publish_url: http://<ENERGY_HOST_IP>:5000/action/publish-data
+emhass_api_auth_header: "Bearer <SAME_TOKEN_AS_EMHASS_API_TOKEN>"
 ```
 
-Use the energy host **LAN IP** as seen from HA. `deploy-home-assistant.sh` preflights this key before upload.
+Use the energy host **LAN IP** as seen from HA, and match `emhass_api_token` in `emhass/secrets_emhass.yaml`. `deploy-home-assistant.sh` preflights both keys before upload.
 
 ## Deploy
 

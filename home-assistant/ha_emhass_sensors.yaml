@@ -3,7 +3,7 @@
 # EMHASS inputs: Envoy reports kW; EMHASS retrieve expects W (no unit conversion).
 # Envoy freshness uses raw entity last_updated — not emhass_pv_power_w (template can self-refresh).
 template:
-  # p_pv_forecast state = current 30-minute EMHASS PV forecast (W).
+  # p_pv_forecast state = current 15-minute EMHASS PV forecast (W).
   # Freshness = binary_sensor.emhass_mpc_fresh (not p_pv_forecast.last_updated).
   - binary_sensor:
       - name: EMHASS Envoy required
@@ -155,7 +155,7 @@ template:
       envoy_report_age: "{{ (now_ts - as_timestamp(states[envoy_entity].last_reported, default=0)) if (states[envoy_entity] is not none and states[envoy_entity].last_reported is defined) else 9999 }}"
       envoy_value_age: "{{ (now_ts - as_timestamp(states[envoy_entity].last_updated, default=0)) if (states[envoy_entity] is not none and states[envoy_entity].last_updated is defined) else 9999 }}"
       sources_stale: >
-        {{ p1_bad or batt_bad or p1_age > 180 or batt_age > 180 or (envoy_req and (envoy_bad or envoy_report_age > 180)) }}
+        {{ p1_bad or batt_bad or p1_age > 300 or batt_age > 300 or (envoy_req and (envoy_bad or envoy_report_age > 300)) }}
       source_spread: >
         {% if envoy_req %}
           {{ [p1_age, batt_age, envoy_report_age] | max - [p1_age, batt_age, envoy_report_age] | min }}
@@ -172,7 +172,7 @@ template:
         {{ state_attr('sensor.emhass_house_load_sample_w', 'last_valid_w') | float(none) }}
       hold_age: "{{ (now_ts - prev_valid_ts) if prev_valid_ts > 0 else 9999 }}"
       quality_and_val: >
-        {% if sources_stale or source_spread > 180 %}
+        {% if sources_stale or source_spread > 300 %}
           {{ ('invalid', 'source_stale_or_spread', (prev_valid_w if prev_valid_w is not none else 0)) }}
         {% elif raw_bal >= 0 %}
           {{ ('valid', 'none', raw_bal | round(0)) }}

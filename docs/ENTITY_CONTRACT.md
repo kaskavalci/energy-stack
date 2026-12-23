@@ -23,8 +23,18 @@ Deploying energy-stack HA packages before P1 aliases exist will leave templates 
 | `P1_POWER_NET_ENTITY` | `sensor.electricity_meter_power_net` | House load, monitoring |
 | `P1_POWER_CONSUMPTION_ENTITY` | `sensor.electricity_meter_power_consumption` | Monitoring, dashboard |
 | `P1_POWER_PRODUCTION_ENTITY` | `sensor.electricity_meter_power_production` | Monitoring, dashboard |
-| `ZONNEPLAN_PRICE_SENSOR` | `sensor.zonneplan_current_electricity_tariff` | emhass-cron (docker env) |
-| `EMHASS_SOC_SENSOR` | `sensor.sigen_0_plant_battery_soc` | MPC `soc_init` |
+| `ZONNEPLAN_PRICE_SENSOR` | `sensor.zonneplan_current_electricity_tariff` | emhass-cron (docker env), room heating |
+| `ZONNEPLAN_GAS_PRICE_SENSOR` | `sensor.zonneplan_current_tariff_gas` | Room heating gas-vs-airco cost comparison |
+| `EMHASS_SOC_SENSOR` | `sensor.sigen_0_plant_battery_soc` | MPC `soc_init`; room heating renders `sensor.__SIGEN_PLANT_SLUG___plant_battery_soc` |
+| `KIDS_ROOM_AIRCO_SLUG` | `kids_room_airco` | Daikin Onecta slug (Kids Room `climate.*`, health/quota entities) |
+| `GUEST_ROOM_AIRCO_SLUG` | `guest_room_airco` | Daikin Onecta slug (Guest Room `climate.*`, health entities) |
+| `AIRCO_RATELIMIT_REMAINING_SENSOR` | `sensor.kids_room_airco_ratelimit_remaining_day` | Onecta daily API quota guard |
+| `HOME_OUTDOOR_TEMP_SENSOR` | `sensor.home_outdoor_temperature` | Outdoor temperature for room-heating COP curve |
+| `HOUSEHOLD_PRESENCE_SENSOR` | `binary_sensor.anyone_effectively_home` | Household presence gate for room heating |
+| `KIDS_ROOM_TADO_CLIMATE` | `climate.tado_smart_thermostat_CHANGE_ME` | Primary local HomeKit Tado thermostat (Kids Room) |
+| `KIDS_ROOM_TADO_SECONDARY_CLIMATE` | `climate.tado_smart_radiator_thermostat_CHANGE_ME` | Secondary local HomeKit Tado valve (Kids Room; defaults to `KIDS_ROOM_TADO_CLIMATE` when omitted) |
+| `KIDS_ROOM_TADO_WALL_TEMP_SENSOR` | `sensor.tado_smart_thermostat_CHANGE_ME_current_temperature` | Kids Room wall temperature sensor for comfort watchdog |
+| `GUEST_ROOM_TADO_CLIMATE` | `climate.tado_smart_radiator_thermostat_CHANGE_ME` | Local HomeKit Tado valve (Guest Room) |
 
 ## Owned packages
 
@@ -32,7 +42,7 @@ Deploying energy-stack HA packages before P1 aliases exist will leave templates 
 |---------|------|---------|
 | `reterminal_p1_mqtt` | reterminal | Legacy `sensor.electricity_meter_*` from MQTT P1 |
 | `reterminal_energy` | reterminal | Daily kWh/cost helpers for reTerminal display |
-| `reterminal_emhass*` + `reterminal_sigen_ems` | energy-stack | MPC publish, monitoring, EMS scripts |
+| `reterminal_emhass*`, `reterminal_sigen_ems`, `reterminal_sigen_diagnostics`, `reterminal_room_heating` | energy-stack | MPC publish, monitoring, EMS scripts, Sigen diagnostics, Daikin/Tado room heating |
 
 Package keys keep the `reterminal_emhass_*` prefix on live HA for zero-downtime (rename deferred).
 
@@ -118,10 +128,10 @@ shows `secondary_info: last-updated` on every row.
 | Entity | Source |
 |--------|--------|
 | `sensor.sigenergy2mqtt_health` | `sigenergy2mqtt/health/state` (`default_entity_id`, `expire_after: 180`) |
-| `binary_sensor.sigenergy2mqtt_mqtt_connected` | attributes `mqtt_connected` → ON/OFF payloads, `expire_after: 180` |
-| `binary_sensor.sigenergy2mqtt_modbus_connected` | attributes `modbus_connected` → ON/OFF payloads, `expire_after: 180` |
-| `sensor.sigenergy2mqtt_overdue_topics` | attributes `overdue_topics`, `expire_after: 180` |
-| `sensor.sigenergy2mqtt_health_timestamp` | attributes Unix epoch `timestamp`, `expire_after: 180` |
+| `binary_sensor.sigenergy2mqtt_mqtt_connected` | attributes `MQTT Connected` (fallback `mqtt_connected`) → ON/OFF payloads, `expire_after: 180` |
+| `binary_sensor.sigenergy2mqtt_modbus_connected` | attributes `Modbus Connected` (fallback `modbus_connected`) → ON/OFF payloads, `expire_after: 180` |
+| `sensor.sigenergy2mqtt_overdue_topics` | attributes `Overdue Topics` (fallback `overdue_topics`), `expire_after: 180` |
+| `sensor.sigenergy2mqtt_health_timestamp` | attributes Unix epoch `timestamp` (fallback `Timestamp`; `unknown` if omitted), `expire_after: 180` |
 
 On this site `monitored_topics` is currently **0**, so `overdue_topics` stays
 **0** vacuously — prefer **health state**, the **connected** binaries, and
@@ -131,6 +141,23 @@ Retained MQTT health topics can replay on HA restart; `expire_after: 180`
 still applies **after** HA receives the message. Operators should watch
 **last-updated** and **health_timestamp**, not assume a replayed payload is
 live bridge traffic.
+
+## Room heating (Daikin Onecta + Tado HomeKit)
+
+Package `reterminal_room_heating` (`home-assistant/ha_room_heating.yaml`, rendered from `config/site.env`) provides per-room helpers (omitting `initial:` so `restore_state` preserves calibrated values), live economics/health template sensors, `script.room_heating_apply`, per-room routing automations, and a Kids Room comfort watchdog.
+
+### UI-managed Storage schedules
+
+Create these two weekly schedules via **Settings → Devices & services → Helpers → Schedule** (not YAML, so they stay editable in the HA UI):
+
+| Entity | Purpose |
+|--------|---------|
+| `schedule.kids_room_heating` | Weekly heating schedule for Kids Room |
+| `schedule.guest_room_heating` | Weekly heating schedule for Guest Room |
+
+### Dashboard view
+
+`home-assistant/dashboards/room_heating_view.yaml` is rendered from `config/site.env` and idempotently upserted as the `Heating` view into live `${HA_CONFIG_DIR}/dashboards/home_presence.yaml` during deploy without overwriting the HA-local `Presence` tab.
 
 ## Related repos
 

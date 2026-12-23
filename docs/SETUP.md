@@ -71,9 +71,10 @@ Add to `${HA_CONFIG_DIR}/secrets.yaml` on Home Assistant (not in this repo):
 
 ```yaml
 emhass_publish_url: http://<ENERGY_HOST_IP>:5000/action/publish-data
+emhass_api_auth_header: "Bearer <SAME_TOKEN_AS_EMHASS_API_TOKEN>"
 ```
 
-See [ha-secrets.example.yaml](ha-secrets.example.yaml). The URL must be reachable **from the HA host** (LAN IP of the energy host).
+See [ha-secrets.example.yaml](ha-secrets.example.yaml). The URL must be reachable **from the HA host** (LAN IP of the energy host), and `emhass_api_auth_header` must use the same token configured as `emhass_api_token` in `emhass/secrets_emhass.yaml` (required by EMHASS `v0.18.10+`).
 ## Entity placeholders
 
 HA package sources use `__TOKEN__` strings rendered at deploy time from `config/site.env`:
@@ -104,7 +105,7 @@ Find your Envoy entity under **Settings → Devices → Enphase Envoy**. Sigener
 ./scripts/deploy-home-assistant.sh
 ```
 
-`deploy-home-assistant.sh` always runs `render-ha-packages.sh` first and aborts if `emhass_publish_url` is missing from HA `secrets.yaml`. It requires a writable `${HA_CONFIG_DIR}` and passwordless `docker` / `docker compose` on the HA host.
+`deploy-home-assistant.sh` always runs `render-ha-packages.sh` first and aborts if `emhass_publish_url` or `emhass_api_auth_header` is missing from HA `secrets.yaml`. It requires a writable `${HA_CONFIG_DIR}` and passwordless `docker` / `docker compose` on the HA host.
 
 ## Docker Compose
 

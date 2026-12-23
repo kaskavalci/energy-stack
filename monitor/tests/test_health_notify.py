@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 import urllib.error
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 
@@ -1038,6 +1039,149 @@ class PlannedProfitDeadlineTests(unittest.TestCase):
             )
         self.assertEqual(sent, 1)
         notify.assert_called_once()
+
+
+class QuarterHourlyMonitorThresholdTests(unittest.TestCase):
+    TZ = ZoneInfo("Europe/Amsterdam")
+
+    def test_stale_mpc_threshold_and_zero_fill_window(self):
+        self.assertEqual(health_notify.RUN_STALE_MPC_MIN, 25)
+
+    def test_check_last_run_b3_flags_after_25_min_with_15_min_message(self):
+        from datetime import timedelta
+
+        now = datetime(2026, 12, 3, 21, 30, tzinfo=self.TZ)
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            # 24 min ago -> OK
+            (share / "last_enever_run.json").write_text(
+                json.dumps(
+                    {
+                        "mpc": {
+                            "ok": True,
+                            "at": (now - timedelta(minutes=24)).isoformat(),
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(health_notify, "datetime") as mock_dt:
+                mock_dt.now.return_value = now
+                mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+                self.assertEqual(health_notify.check_last_run(share), [])
+
+            # 26 min ago -> B3 alert with 15-min message
+            (share / "last_enever_run.json").write_text(
+                json.dumps(
+                    {
+                        "mpc": {
+                            "ok": True,
+                            "at": (now - timedelta(minutes=26)).isoformat(),
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(health_notify, "datetime") as mock_dt:
+                mock_dt.now.return_value = now
+                mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+                problems = health_notify.check_last_run(share)
+            self.assertEqual(len(problems), 1)
+            self.assertEqual(problems[0][0], "B3")
+            self.assertIn("(expected every 15 min)", problems[0][1])
+
+    def test_zero_fill_logs_check_uses_30m_since_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp)
+            with (
+                patch.object(health_notify, "_docker_available", return_value=True),
+                patch.object(health_notify, "_runs_ok_within", return_value=False),
+                patch.object(health_notify.subprocess, "run") as mock_run,
+            ):
+                mock_run.return_value.returncode = 0
+                mock_run.return_value.stdout = ""
+                mock_run.return_value.stderr = ""
+                self.assertIsNone(
+                    health_notify.check_emhass_zero_filled_pv_logs(share)
+                )
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[-2:], ["--since", "30m"])
+
+
+class EmhassHttpAuthTests(unittest.TestCase):
+    @staticmethod
+    def _mock_response():
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        resp.read.return_value = b"ok"
+        return resp
+
+    def test_load_emhass_api_token_reads_secrets_and_env_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets = Path(tmp) / "secrets_emhass.yaml"
+            secrets.write_text(
+                'hass_url: http://ha:8123/\n'
+                'long_lived_token: "ha-tok"\n'
+                'emhass_api_token: "monitor-token-123456"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EMHASS_API_TOKEN": "env-tok"}, clear=False):
+                self.assertEqual(
+                    health_notify.load_emhass_api_token(secrets),
+                    "monitor-token-123456",
+                )
+            secrets.write_text(
+                'hass_url: http://ha:8123/\nlong_lived_token: "ha-tok"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EMHASS_API_TOKEN": "env-tok"}, clear=False):
+                self.assertEqual(
+                    health_notify.load_emhass_api_token(secrets),
+                    "env-tok",
+                )
+
+    def test_check_emhass_http_with_token_requests_root_with_bearer_header(self):
+        with patch.object(
+            health_notify.urllib.request,
+            "urlopen",
+            return_value=self._mock_response(),
+        ) as mock_urlopen:
+            err = health_notify.check_emhass_http(
+                "http://emhass:5000/",
+                api_token="monitor-token-123456",
+            )
+        self.assertIsNone(err)
+        req = mock_urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://emhass:5000/")
+        self.assertEqual(req.get_header("Authorization"), "Bearer monitor-token-123456")
+
+    def test_check_emhass_http_without_token_probes_login(self):
+        with patch.object(
+            health_notify.urllib.request,
+            "urlopen",
+            return_value=self._mock_response(),
+        ) as mock_urlopen:
+            err = health_notify.check_emhass_http("http://emhass:5000")
+        self.assertIsNone(err)
+        req = mock_urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "http://emhass:5000/login")
+        self.assertIsNone(req.get_header("Authorization"))
+
+    def test_check_emhass_http_returns_error_on_http_401(self):
+        with patch.object(
+            health_notify.urllib.request,
+            "urlopen",
+            side_effect=urllib.error.HTTPError(
+                "http://emhass:5000/", 401, "Unauthorized", hdrs=None, fp=None
+            ),
+        ):
+            err = health_notify.check_emhass_http(
+                "http://emhass:5000",
+                api_token="wrong-token",
+            )
+        self.assertIsNotNone(err)
+        self.assertIn("401", err)
 
 
 if __name__ == "__main__":

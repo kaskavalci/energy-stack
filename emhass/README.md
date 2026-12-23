@@ -26,7 +26,7 @@ it.
 records the calculated house load once per minute in watts. Do not pass a
 runtime `load_power_forecast` list and do not substitute a price or power-flow
 entity. Allow at least 16 hours of sampled history before switching a 32-step,
-30-minute horizon. After changing sensor keys, delete `/data/params.pkl` or
+30-minute horizon. After changing sensor keys, delete `/data/params.json` or
 restart `emhass`.
 
 Before each real MPC run, cron reads the load entity and 30-minute step from
@@ -57,8 +57,8 @@ This per-run gate does not replace the cutover gate: before the first energy
 deployment, independently verify at least 16 hours of usable recorder history
 and all 32 half-hour bins.
 
-**Home Assistant URL:** `hass_url` must end with `/` in `secrets_emhass.yaml`
-or `publish-data` posts fail (`8123api/states/...`).
+**Home Assistant URL & EMHASS API token:** `hass_url` must end with `/` in `secrets_emhass.yaml`
+or `publish-data` posts fail (`8123api/states/...`). Set `emhass_api_token` (>=16 random characters, matching HA `emhass_api_auth_header`) in `secrets_emhass.yaml` so EMHASS, `emhass-cron`, `energy-monitor`, and HA share the same bearer token.
 
 **MPC SOC:** `input_number.emhass_soc_min` / `emhass_soc_max` → `battery_minimum_state_of_charge` / `battery_maximum_state_of_charge` every slot. **`soc_final`** (horizon endpoint) follows **UI min** (`EMHASS_SOC_MIN_SENSOR`), not `battery_target_state_of_charge` in `config.json`. Override: `fetch_prices_emhass.py --soc-final` or `--omit-soc-final`.
 

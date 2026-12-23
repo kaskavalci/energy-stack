@@ -744,7 +744,7 @@ script:
           min_soc_frac: "{{ states('input_number.emhass_soc_min') | float(5) / 100 }}"
           capacity_wh: 19000
           eta_dis: 0.95
-          step_h: 0.5
+          step_h: 0.25
           headroom_wh: "{{ [0, (soc / 100 - min_soc_frac) * capacity_wh * eta_dis] | max }}"
           max_by_soc_w: "{{ (headroom_wh / step_h) | round(0) }}"
           charge_limit: "{{ [charge_w, max_chg] | min | round(0) }}"
@@ -863,7 +863,7 @@ automation:
       - condition: template
         value_template: >-
           {{ trigger.id != 'retry'
-             or now().minute not in [0, 30] }}
+             or now().minute not in [0, 15, 30, 45] }}
       - condition: state
         entity_id: binary_sensor.emhass_control_allowed
         state: "on"
@@ -953,7 +953,7 @@ automation:
     alias: "EMHASS SOC floor cutout — stop discharge at min SOC"
     description: >-
       Real-time safety net: immediately stops discharge when SOC crosses the floor,
-      without waiting for the next :00/:30 apply cycle.
+      without waiting for the next :00/:15/:30/:45 apply cycle.
     mode: restart
     trigger:
       - platform: template

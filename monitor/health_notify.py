@@ -51,7 +51,7 @@ HARD_ALERT_IDS = frozenset({"A4", "A6", "B1"})
 CONTAINERS = ("emhass", "emhass-cron")
 EMHASS_CONTAINER = os.environ.get("EMHASS_CONTAINER", "emhass")
 PRICE_STALE_H = 26
-RUN_STALE_MPC_MIN = 40
+RUN_STALE_MPC_MIN = 25
 RUN_STALE_PRICES_H = 26  # price CSV refresh (per-MPC via HA)
 MPC_WEATHER_KEYWORDS = (
     "weather",
@@ -76,6 +76,18 @@ def load_ha_config(secrets_path: Path) -> tuple[str, str]:
     if not url.endswith("/"):
         url += "/"
     return url, token
+
+
+def load_emhass_api_token(secrets_path: Path) -> str | None:
+    if secrets_path.is_file():
+        try:
+            text = secrets_path.read_text(encoding="utf-8")
+            token = _parse_yaml_value(text, "emhass_api_token")
+            if token:
+                return token
+        except (OSError, UnicodeError) as exc:
+            logging.warning("Could not read emhass_api_token from %s: %s", secrets_path, exc)
+    return os.environ.get("EMHASS_API_TOKEN", "").strip() or None
 
 
 def call_ha_service(
@@ -936,9 +948,18 @@ def can_notify(
     return True, None
 
 
-def check_emhass_http(base: str) -> str | None:
+def check_emhass_http(base: str, *, api_token: str | None = None) -> str | None:
+    base = base.rstrip("/")
+    if api_token:
+        req = urllib.request.Request(
+            f"{base}/",
+            headers={"Authorization": f"Bearer {api_token}"},
+        )
+    else:
+        req = urllib.request.Request(f"{base}/login")
     try:
-        urllib.request.urlopen(f"{base}/", timeout=8)
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            resp.read()
         return None
     except Exception as exc:
         return f"EMHASS not reachable at {base}: {exc}"
@@ -1036,7 +1057,7 @@ def check_emhass_zero_filled_pv_logs(share: Path) -> str | None:
             "logs",
             EMHASS_CONTAINER,
             "--since",
-            "45m",
+            "30m",
         ],
         capture_output=True,
         text=True,
@@ -1146,7 +1167,7 @@ def check_last_run(share: Path) -> list[tuple[str, str]]:
             problems.append(
                 (
                     "B3",
-                    f"Last MPC success {age_min:.0f} min ago (expected every 30 min)",
+                    f"Last MPC success {age_min:.0f} min ago (expected every 15 min)",
                 )
             )
         # Price freshness: `prices` key from MPC / --write-only. Do not stale-check
@@ -1256,13 +1277,14 @@ def main() -> int:
     except ValueError as exc:
         logging.error("%s", exc)
         return 1
+    emhass_api_token = load_emhass_api_token(secrets)
 
     if config_err := validate_cache_max_age_config(share):
         logging.error("Invalid EMHASS weather cache config: %s", config_err)
 
     failures: list[tuple[str, str, str]] = []
 
-    if msg := check_emhass_http(DEFAULT_EMAHASS_BASE):
+    if msg := check_emhass_http(DEFAULT_EMAHASS_BASE, api_token=emhass_api_token):
         failures.append(("A6", "EMHASS down", msg))
     if msg := check_weather_failure_in_last_mpc(share):
         failures.append(("B4", "Open-Meteo / PV", msg))

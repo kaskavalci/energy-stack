@@ -1,6 +1,6 @@
 services:
   mosquitto:
-    image: eclipse-mosquitto:2.1.2-alpine
+    image: eclipse-mosquitto:2.1.4-alpine
     container_name: mosquitto
     restart: unless-stopped
     labels:
@@ -26,7 +26,7 @@ services:
       - mosquitto
 
   sigenergy2mqtt:
-    image: ghcr.io/seud0nym/sigenergy2mqtt:2026.8.8
+    image: ghcr.io/seud0nym/sigenergy2mqtt:2026.12.12
     container_name: sigenergy2mqtt
     restart: unless-stopped
     labels:
@@ -43,7 +43,7 @@ services:
       - SIGENERGY2MQTT_MQTT_ANONYMOUS=true
 
   emhass:
-    image: ghcr.io/davidusb-geek/emhass:v0.18.7
+    image: ghcr.io/davidusb-geek/emhass:v0.21.0
     container_name: emhass
     restart: unless-stopped
     labels:
@@ -53,6 +53,7 @@ services:
     ports:
       - "5000:5000"
     volumes:
+      - emhass-data:/data
       - ./emhass/share:/share/
       - ./emhass/share/data_load_cost_forecast.csv:/data/data_load_cost_forecast.csv
       - ./emhass/share/data_prod_price_forecast.csv:/data/data_prod_price_forecast.csv
@@ -60,7 +61,7 @@ services:
     environment:
       - LOCAL_COSTFUN=profit
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/', timeout=5)\""]
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/login', timeout=5)\""]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -138,4 +139,5 @@ services:
       WUD_TRIGGER_TELEGRAM_ENERGY_BATCHTITLE: "energy-host: $${count} update(s)"
 
 volumes:
+  emhass-data:
   wud-energy-store:

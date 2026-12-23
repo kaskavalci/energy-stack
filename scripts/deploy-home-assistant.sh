@@ -122,9 +122,14 @@ remote "docker info >/dev/null" || {
   exit 1
 }
 
-echo "Preflight: emhass_publish_url in HA secrets.yaml..."
+echo "Preflight: emhass_publish_url and emhass_api_auth_header in HA secrets.yaml..."
 if ! remote "grep -q '^emhass_publish_url:' '${HA_CONFIG_DIR}/secrets.yaml' 2>/dev/null"; then
   echo "Missing emhass_publish_url in ${HA_CONFIG_DIR}/secrets.yaml on Home Assistant." >&2
+  echo "Add the key from docs/ha-secrets.example.yaml — see docs/SETUP.md" >&2
+  exit 1
+fi
+if ! remote "grep -q '^emhass_api_auth_header:' '${HA_CONFIG_DIR}/secrets.yaml' 2>/dev/null"; then
+  echo "Missing emhass_api_auth_header in ${HA_CONFIG_DIR}/secrets.yaml on Home Assistant." >&2
   echo "Add the key from docs/ha-secrets.example.yaml — see docs/SETUP.md" >&2
   exit 1
 fi
@@ -139,11 +144,29 @@ upload() {
   upload_to_path "$1" "${HA_CONFIG_DIR}/$2"
 }
 
-for f in ha_emhass.yaml ha_emhass_sensors.yaml ha_emhass_dashboard.yaml ha_emhass_monitoring.yaml ha_emhass_helpers.yaml ha_sigen_ems.yaml ha_sigen_diagnostics.yaml; do
+for f in ha_emhass.yaml ha_emhass_sensors.yaml ha_emhass_dashboard.yaml ha_emhass_monitoring.yaml ha_emhass_helpers.yaml ha_sigen_ems.yaml ha_sigen_diagnostics.yaml ha_room_heating.yaml; do
   upload "${RENDERED}/${f}" "${f}"
 done
 upload "${RENDERED}/dashboards/emhass_trading.yaml" "dashboards/emhass_trading.yaml"
 upload "${RENDERED}/dashboards/sigen_diagnostics.yaml" "dashboards/sigen_diagnostics.yaml"
+
+HOME_PRESENCE_REMOTE="${HA_CONFIG_DIR}/dashboards/home_presence.yaml"
+HOME_PRESENCE_RC=0
+remote "test -f $(remote_quote "${HOME_PRESENCE_REMOTE}")" || HOME_PRESENCE_RC=$?
+if [[ "${HOME_PRESENCE_RC}" -eq 0 ]]; then
+  TMP_HP_DIR="$(mktemp -d)"
+  trap 'rm -rf "${TMP_HP_DIR}"' EXIT
+  remote "cp $(remote_quote "${HOME_PRESENCE_REMOTE}") $(remote_quote "${HA_CONFIG_DIR}/backups/${BACKUP_PREFIX}-${STAMP}/home_presence.yaml")"
+  remote "cat $(remote_quote "${HOME_PRESENCE_REMOTE}")" > "${TMP_HP_DIR}/live.yaml"
+  PYTHONPATH="${ROOT}/scripts/lib" "$PYTHON" "${ROOT}/scripts/lib/ha_dashboard_view_merge.py" \
+    --live "${TMP_HP_DIR}/live.yaml" \
+    --view "${RENDERED}/dashboards/room_heating_view.yaml" \
+    --out "${TMP_HP_DIR}/merged.yaml"
+  upload "${TMP_HP_DIR}/merged.yaml" "dashboards/home_presence.yaml"
+elif [[ "${HOME_PRESENCE_RC}" -ne 1 ]]; then
+  echo "SSH error checking ${HOME_PRESENCE_REMOTE} (exit ${HOME_PRESENCE_RC})" >&2
+  exit "${HOME_PRESENCE_RC}"
+fi
 
 remote "cat '${HA_CONFIG_DIR}/configuration.yaml'" > "/tmp/ha_configuration_live.yaml"
 PYTHONPATH="${ROOT}/scripts/lib" "$PYTHON" "${ROOT}/scripts/lib/merge_ha_config_cli.py" \

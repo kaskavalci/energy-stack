@@ -180,8 +180,13 @@ class EmhassLoadSampleSensorTests(unittest.TestCase):
         self.assertIn("[p1_age, batt_age]", source_spread)
 
         # Hold age and quality thresholds
+        sources_stale = str(variables["sources_stale"])
+        self.assertIn("p1_age > 300", sources_stale)
+        self.assertIn("batt_age > 300", sources_stale)
+        self.assertIn("envoy_report_age > 300", sources_stale)
+
         quality_and_val = str(variables["quality_and_val"])
-        self.assertIn("sources_stale or source_spread > 180", quality_and_val)
+        self.assertIn("sources_stale or source_spread > 300", quality_and_val)
         self.assertIn("raw_bal >= 0", quality_and_val)
         self.assertIn("raw_bal >= -200", quality_and_val)
         self.assertIn("hold_age <= 600", quality_and_val)

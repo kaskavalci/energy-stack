@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -17,6 +18,14 @@ from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
+
+try:
+    from weather_cache_stale import read_optimization_time_step_min
+except ModuleNotFoundError:  # local checkout without /app flat copy
+    _LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+    if str(_LIB_DIR) not in sys.path:
+        sys.path.insert(0, str(_LIB_DIR))
+    from weather_cache_stale import read_optimization_time_step_min
 
 LOCAL_TZ = ZoneInfo("Europe/Amsterdam")
 JSON_NAME = "daily_planned_profit.json"
@@ -119,6 +128,8 @@ def forecast_has_target_date(forecast: list[Any], *, now: datetime) -> bool:
         if not isinstance(item, dict):
             continue
         raw = item.get("datetime")
+        if raw is None:
+            raw = item.get("start_date")
         if raw is None:
             continue
         parsed = _parse_datetime(str(raw))
@@ -462,7 +473,8 @@ def run_planned_profit_side_effect(
                 status_meta["optim_status"] = str(optim_status)
             else:
                 rows = parse_opt_res_payload(payload)
-                covered = covered_profit(rows, plan_date)
+                step_min = read_optimization_time_step_min(share_dir)
+                covered = covered_profit(rows, plan_date, step_min=step_min)
                 if covered is not None:
                     record = {
                         **covered,

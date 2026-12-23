@@ -396,15 +396,19 @@ class NativePvPanelTests(unittest.TestCase):
         )
         self.assertEqual(
             wrapper.get("entities"),
-            ["sensor.zonneplan_current_electricity_tariff"],
+            ["__ZONNEPLAN_PRICE_SENSOR__"],
         )
         variables = wrapper.get("variables")
         self.assertIsInstance(variables, Mapping)
         price_span = variables.get("price_span")
         self.assertIsInstance(price_span, str)
-        self.assertIn("sensor.zonneplan_current_electricity_tariff", price_span)
-        self.assertIn(".attributes.forecast", price_span)
-        self.assertIn("rows[rows.length - 1].datetime", price_span)
+        self.assertIn("__ZONNEPLAN_PRICE_SENSOR__", price_span)
+        self.assertIn(".attributes?.forecast", price_span)
+        self.assertIn("end_date", price_span)
+        self.assertIn("start_date", price_span)
+        self.assertIn("15 * 60 * 1000", price_span)
+        self.assertIn("datetime", price_span)
+        self.assertIn("60 * 60 * 1000", price_span)
 
         card = wrapper.get("card")
         self.assertIsInstance(card, Mapping)
@@ -416,7 +420,7 @@ class NativePvPanelTests(unittest.TestCase):
         self.assertEqual(len(series), 1)
         price = series[0]
         self.assertEqual(
-            price.get("entity"), "sensor.zonneplan_current_electricity_tariff"
+            price.get("entity"), "__ZONNEPLAN_PRICE_SENSOR__"
         )
         self.assertEqual(price.get("extend_to"), False)
         self.assertEqual(price.get("float_precision"), 2)
@@ -424,10 +428,24 @@ class NativePvPanelTests(unittest.TestCase):
         generator = price.get("data_generator")
         self.assertIsInstance(generator, str)
         self.assertIn("entity.attributes.forecast", generator)
+        self.assertIn("start_date", generator)
+        self.assertIn("price_tax_included?.amount", generator)
+        self.assertIn("datetime", generator)
         self.assertIn("electricity_price", generator)
         self.assertIn("/ 1e7", generator)
         self.assertNotIn("unit_load_cost_forecasts", generator)
         self.assertNotIn("Import price (published steps)", self.card_titles())
+
+    def test_upcoming_plan_empty_text_reflects_quarter_hour_mpc_cadence(self) -> None:
+        upcoming = next(
+            card
+            for card in self.trading_view().get("cards", [])
+            if isinstance(card, Mapping)
+            and card.get("title") == "Upcoming plan (MPC horizon)"
+        )
+        content = upcoming.get("content", "")
+        self.assertIn("MPC runs every 15 min (:00, :15, :30, :45)", content)
+        self.assertNotIn("MPC runs at :00 and :30", content)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,75 @@
+title: Heating
+path: heating
+icon: mdi:heat-pump
+cards:
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: binary_sensor.daikin_cheaper_than_gas
+        name: Daikin Cheaper Than Gas
+      - type: tile
+        entity: input_boolean.guest_or_babysitter_home
+        name: Guest / Babysitter Home
+      - type: tile
+        entity: sensor.room_heating_airco_cost_per_kwh_th
+        name: Airco Cost (kWh heat)
+      - type: tile
+        entity: sensor.room_heating_gas_cost_per_kwh_th
+        name: Gas Cost (kWh heat)
+
+  - type: entities
+    title: Heating Economics & Onecta Quota
+    show_header_toggle: false
+    entities:
+      - entity: __HOME_OUTDOOR_TEMP_SENSOR__
+        name: Outdoor Temperature
+      - entity: sensor.room_heating_airco_cop_estimate
+        name: Estimated Perfera COP
+      - entity: __AIRCO_RATELIMIT_REMAINING_SENSOR__
+        name: Onecta API Calls Left Today
+      - entity: input_datetime.airco_quiet_start
+        name: Quiet Fan Start
+      - entity: input_datetime.airco_quiet_end
+        name: Quiet Fan End
+
+  - type: entities
+    title: Kids Room Heating
+    show_header_toggle: false
+    entities:
+      - entity: input_boolean.kids_room_smart_heating
+      - entity: input_select.kids_room_heat_source
+      - entity: input_boolean.kids_room_follow_presence
+      - entity: schedule.kids_room_heating
+        name: Weekly Schedule (tap to edit)
+      - entity: input_number.kids_room_target_temp
+      - entity: input_number.kids_room_airco_offset
+      - entity: binary_sensor.kids_room_airco_healthy
+      - entity: climate.__KIDS_ROOM_AIRCO_SLUG__
+        name: Kids Room Airco
+      - entity: __KIDS_ROOM_TADO_WALL_TEMP_SENSOR__
+        name: Kids Room Wall Temp (Tado)
+      - entity: __KIDS_ROOM_TADO_CLIMATE__
+        name: Kids Room Tado (Gas Fallback)
+      - entity: sensor.__KIDS_ROOM_AIRCO_SLUG___climatecontrol_heating_daily_electrical_consumption
+        name: Kids Room Airco Heating Today
+
+  - type: entities
+    title: Guest Room Heating
+    show_header_toggle: false
+    entities:
+      - entity: input_boolean.guest_room_smart_heating
+      - entity: input_select.guest_room_heat_source
+      - entity: input_boolean.guest_room_follow_presence
+      - entity: schedule.guest_room_heating
+        name: Weekly Schedule (tap to edit)
+      - entity: input_number.guest_room_target_temp
+      - entity: input_number.guest_room_airco_offset
+      - entity: binary_sensor.guest_room_airco_healthy
+      - entity: climate.__GUEST_ROOM_AIRCO_SLUG__
+        name: Guest Room Airco
+      - entity: __GUEST_ROOM_TADO_CLIMATE__
+        name: Guest Room Tado (Gas Fallback)
+      - entity: sensor.__GUEST_ROOM_AIRCO_SLUG___climatecontrol_heating_daily_electrical_consumption
+        name: Guest Room Airco Heating Today

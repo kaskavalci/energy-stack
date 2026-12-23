@@ -66,7 +66,7 @@ template:
           {% if batt | length == 0 %}
             waiting for MPC
           {% else %}
-            {{ batt | length }} × 30 min (to {{ (batt[-1].date | string)[11:16] }})
+            {{ batt | length }} × 15 min (to {{ (batt[-1].date | string)[11:16] }})
           {% endif %}
         attributes:
           markdown: >
@@ -76,7 +76,7 @@ template:
             {% set soc_f = state_attr('sensor.soc_batt_forecast', 'battery_scheduled_soc') or [] %}
             {% set price_f = state_attr('sensor.unit_load_cost', 'unit_load_cost_forecasts') or [] %}
             {% if batt | length == 0 %}
-            _No plan rows yet. MPC runs at **:00** and **:30** on the energy host._
+            _No plan rows yet. MPC runs at **:00**, **:15**, **:30**, and **:45** on the energy host._
             {% else %}
             | From | PV W | Battery | Grid | SOC % | Import €/kWh |
             |:---|---:|:---|:---|---:|---:|
@@ -234,7 +234,7 @@ template:
           {% set pb = states('sensor.p_batt_forecast') %}
           {{ completed_ts > 0
              and age_s >= -5 * 60
-             and age_s < 40 * 60
+             and age_s < 25 * 60
              and pb not in bad
              and (pb | float(none)) is not none
              and is_state('sensor.optim_status', 'Optimal') }}
@@ -246,7 +246,7 @@ template:
             {% set pb = states('sensor.p_batt_forecast') %}
             {% if pb in bad or (pb | float(none)) is none %}
               plan_missing
-            {% elif completed_ts <= 0 or age_s < -5 * 60 or age_s >= 40 * 60 %}
+            {% elif completed_ts <= 0 or age_s < -5 * 60 or age_s >= 25 * 60 %}
               plan_stale
             {% elif not is_state('sensor.optim_status', 'Optimal') %}
               optim_not_optimal
@@ -329,7 +329,7 @@ template:
               {% elif fresh_reason == 'optim_not_optimal' %}
                 Check EMHASS logs for solver infeasibility.
               {% else %}
-                Check emhass-cron; last successful MPC is older than 40 minutes.
+                Check emhass-cron; last successful MPC is older than 25 minutes.
               {% endif %}
             {% elif soc < min_soc %}
               Wait for recovery charge plan.

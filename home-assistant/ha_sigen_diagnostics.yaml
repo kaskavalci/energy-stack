@@ -1,5 +1,6 @@
 # Sigenergy bridge health (MQTT topics not HA-discovered by sigenergy2mqtt).
-# Topics + Unix timestamp payload verified live 2026-08-05.
+# Topics verified live 2026-08-05; Title Case attributes keys verified live
+# on sigenergy2mqtt:2026.12.12 (with snake_case fallback for older versions).
 # expire_after 180s: 1.5× container health freshness window (120s @ 30s poll).
 # See docs/superpowers/specs/2026-08-05-sigen-diagnostics-dashboard-design.md
 
@@ -16,7 +17,7 @@ mqtt:
       unique_id: energy_stack_sigenergy2mqtt_overdue_topics
       default_entity_id: sensor.sigenergy2mqtt_overdue_topics
       state_topic: sigenergy2mqtt/health/attributes
-      value_template: "{{ value_json.overdue_topics }}"
+      value_template: "{{ value_json.get('Overdue Topics', value_json.get('overdue_topics')) }}"
       expire_after: 180
       icon: mdi:timer-alert-outline
 
@@ -25,7 +26,7 @@ mqtt:
       default_entity_id: sensor.sigenergy2mqtt_health_timestamp
       state_topic: sigenergy2mqtt/health/attributes
       device_class: timestamp
-      value_template: "{{ (value_json.timestamp | int) | as_datetime }}"
+      value_template: "{% set ts = value_json.get('timestamp', value_json.get('Timestamp')) %}{{ (ts | int) | as_datetime if ts is not none else none }}"
       expire_after: 180
       icon: mdi:clock-outline
 
@@ -34,7 +35,7 @@ mqtt:
       unique_id: energy_stack_sigenergy2mqtt_mqtt_connected
       default_entity_id: binary_sensor.sigenergy2mqtt_mqtt_connected
       state_topic: sigenergy2mqtt/health/attributes
-      value_template: "{{ 'ON' if value_json.mqtt_connected else 'OFF' }}"
+      value_template: "{{ 'ON' if value_json.get('MQTT Connected', value_json.get('mqtt_connected')) else 'OFF' }}"
       payload_on: "ON"
       payload_off: "OFF"
       expire_after: 180
@@ -45,7 +46,7 @@ mqtt:
       unique_id: energy_stack_sigenergy2mqtt_modbus_connected
       default_entity_id: binary_sensor.sigenergy2mqtt_modbus_connected
       state_topic: sigenergy2mqtt/health/attributes
-      value_template: "{{ 'ON' if value_json.modbus_connected else 'OFF' }}"
+      value_template: "{{ 'ON' if value_json.get('Modbus Connected', value_json.get('modbus_connected')) else 'OFF' }}"
       payload_on: "ON"
       payload_off: "OFF"
       expire_after: 180
