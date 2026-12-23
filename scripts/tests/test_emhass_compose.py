@@ -19,7 +19,7 @@ class EmhassComposeTests(unittest.TestCase):
 
     def test_emhass_image_is_pinned_release_version_without_digest(self) -> None:
         image = self.emhass["image"]
-        self.assertEqual(image, "ghcr.io/davidusb-geek/emhass:v0.20.0")
+        self.assertEqual(image, "ghcr.io/davidusb-geek/emhass:v0.21.0")
         self.assertNotIn(":latest", image)
         self.assertNotIn("@sha256:", image)
 

@@ -43,7 +43,7 @@ WUD uses `docker.io/getwud/wud:8.3.0@sha256:1cf5ecfdbd2389847427fd9685c4fd337ee8
   Compose). Before bumping, run
   `scripts/verify-emhass-load-gap-contract.sh '<version@sha256:digest>'` and
   record evidence under `docs/verification/emhass/`.
-- Energy-host pins (2026-12-13): `emhass:v0.20.0`,
+- Energy-host pins (2026-12-22): `emhass:v0.21.0`,
   `sigenergy2mqtt:2026.12.12`, `mosquitto:2.1.4-alpine`, `mqtt4dsmr:v0.9.8`.
   EMHASS persists `/data` in the `emhass-data` Docker volume (`data_signing.key`,
   `params.json`, `opt_res_latest.csv`, signed weather/model pickles) and
