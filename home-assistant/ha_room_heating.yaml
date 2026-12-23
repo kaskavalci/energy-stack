@@ -245,7 +245,7 @@ script:
           raw_target: "{{ states('input_number.' ~ room_key ~ '_target_temp') }}"
           target_c: "{{ raw_target | float if (raw_target | is_number) else 17.0 }}"
           raw_offset: "{{ states('input_number.' ~ room_key ~ '_airco_offset') }}"
-          offset_c: "{{ raw_offset | float if (raw_offset | is_number) else 2.5 }}"
+          offset_c: "{{ raw_offset | float if (raw_offset | is_number) else 1.0 }}"
           daikin_setpoint: "{{ [[((target_c + offset_c + 0.5) | int), 18] | max, 26] | min }}"
           quiet_start: "{{ states('input_datetime.airco_quiet_start') if states('input_datetime.airco_quiet_start') not in ['unknown', 'unavailable', ''] else '19:01:00' }}"
           quiet_end: "{{ states('input_datetime.airco_quiet_end') if states('input_datetime.airco_quiet_end') not in ['unknown', 'unavailable', ''] else '08:01:00' }}"
